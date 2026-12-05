@@ -294,13 +294,16 @@
         safeObject(values.kinoStatsWatchedV1)[profileId || '__local__']);
       importState = profileId
         ? safeObject(values.kinoStatsProfileImportV1)[profileId] || null : null;
+      let history = [];
+      try { history = JSON.parse(localStorage.getItem('kinopoiskHistory') || '[]'); }
+      catch {}
       lastData = core.summarize({
         films:values.kinoPlaybackProgressV1,
         episodes:values.kinoSeriesEpisodeProgressV1,
         library:values.kinoStatsLibraryV1,
         watchTime:values.kinoStatsWatchTimeV1,
         genres:values.kinoStatsGenresV1,
-        ratings,watched,profileId
+        ratings,watched,history,profileId
       });
       render(lastData);
       updateImportProgress(values.kinoStatsImportJobV2);
