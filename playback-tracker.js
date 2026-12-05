@@ -55,13 +55,19 @@
   function hasSeriesSelector() {
     // Some series use /film/<id> URLs. Never save their episodes as a film.
     const labels = [...document.querySelectorAll('button.select__item')]
-      .slice(0, 12).map(el => String(el.textContent || '').trim());
-    return labels.some(label => /^(?:Сезон|Season)\s*\d+$/i.test(label)) &&
-      labels.some(label => /^(?:Серия|Episode)\s*\d+$/i.test(label));
+      .slice(0, 20).map(el => String(el.textContent || '').replace(/\s+/g, ' ').trim());
+    const seasons = new Set(), episodes = new Set();
+    for (const label of labels) {
+      const s = /^(?:Сезон|Season)\s*№?\s*(\d{1,3})$/i.exec(label);
+      const e = /^(?:Серия|Episode)\s*№?\s*(\d{1,3})$/i.exec(label);
+      if (s && Number(s[1]) >= 1 && Number(s[1]) <= 250) seasons.add(Number(s[1]));
+      if (e && Number(e[1]) >= 1 && Number(e[1]) <= 250) episodes.add(Number(e[1]));
+    }
+    return seasons.size === 1 && episodes.size === 1;
   }
 
   function send(video, eventType) {
-    if (!chrome.runtime?.id || !viable(video) || hasSeriesSelector()) return;
+    if (!chrome.runtime?.id || !viable(video)) return;
     if (confirmedSamples < 2 || playedSeconds < 2) return;
     const time = video.currentTime;
     const duration = video.duration;
@@ -75,6 +81,7 @@
         // Verified media-time intervals since the previous checkpoint.
         watchedRanges: pendingRanges.map(range => [...range]),
         statsTrackingId,
+        seriesSelector: hasSeriesSelector(),
         event: eventType
       }
     };
@@ -105,7 +112,7 @@
     const time = video.currentTime;
     const dt = lastTime === null ? 0 : time - lastTime;
     const elapsed = lastSampleAt ? (timestamp - lastSampleAt) / 1000 : 0;
-    const moving = !video.paused && !video.seeking &&
+    const moving = eventType !== 'seeked' && !video.paused && !video.seeking &&
       dt >= 0.05 && dt <= 5 &&
       (elapsed === 0 || dt <= Math.max(2, elapsed * (video.playbackRate || 1) * 2 + 1));
     if (moving) {
