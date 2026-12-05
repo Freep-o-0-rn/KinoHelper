@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "КиноПомощник",
-  "version": "1.594",
+  "version": "1.595",
   "description": "Быстрый доступ к фильмам и сериалам с удобными фильтрами",
   "action": {
     "default_title": "КиноПомощник"
@@ -33,7 +33,8 @@
     "https://st.kp.yandex.net/*",
     "https://brogiro.cfd/*",
     "https://brogiro.top/*",
-    "https://theatre.stravers.live/*"
+    "https://theatre.stravers.live/*",
+    "https://brogiro.lol/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
@@ -57,7 +58,8 @@
       "matches": [
         "https://brogiro.cfd/*",
         "https://brogiro.top/*",
-        "https://theatre.stravers.live/*"
+        "https://theatre.stravers.live/*",
+        "https://brogiro.lol/*"
       ],
       "js": [
         "episode-detector.js"
