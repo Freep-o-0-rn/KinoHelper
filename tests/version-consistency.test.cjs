@@ -17,7 +17,7 @@ test('every UI and backup uses manifest.json as the version source',()=>{
 });
 
 test('current test release is documented and all views have matching version',()=>{
-  assert.equal(manifest.version,'1.594');
-  assert.match(read('README.md'),/Актуальная тестовая версия — 1\.594/);
+  assert.equal(manifest.version,'1.595');
+  assert.match(read('README.md'),/Актуальная тестовая версия — 1\.595/);
   assert.ok(read('README.md').includes('manifest.json'));
 });
