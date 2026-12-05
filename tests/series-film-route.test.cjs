@@ -51,10 +51,11 @@ function harness() {
     getSession: async () => session,
     parseMedia
   };
+  context.importScripts=()=>{};
   vm.createContext(context);
   vm.runInContext(resumeModule + '\nthis.api = {' +
     'saveEpisodeObservation,getEpisodeIdentity,saveSeriesEpisodeProgress,' +
-    'resumeIdentifyFilm,trustedSeriesTab};',context);
+    'resumeIdentifyFilm,trustedSeriesTab,recordSeriesPlaybackSample};',context);
   const frame = { id:'kino-test', frameId:595, tab:{id:7},
     url:'https://theatre.stravers.live/player?token=PRIVATE' };
   const ext = { id:'kino-test',url:'chrome-extension://kino-test/sidepanel.html' };
@@ -127,4 +128,27 @@ test('manifest permits the current brogiro.top series site',()=>{
   assert.ok(manifest.content_scripts.some(entry=>
     entry.matches.includes('https://brogiro.top/*') &&
     entry.js.includes('episode-detector.js')));
+});
+
+test('new .lol route records time even without a confirmed episode',async()=>{
+  const api=harness();
+  api.tab.url='https://brogiro.lol/series/14610135/';
+  const payload={currentTime:10,duration:3500,playedSeconds:5,
+    statsTrackingId:'series-test-token-123456789',event:'playing'};
+  assert.equal((await api.recordSeriesPlaybackSample(payload,api.frame)).key,'series:14610135');
+  await api.recordSeriesPlaybackSample({...payload,playedSeconds:10},api.frame);
+  assert.equal(api.local.kinoStatsWatchTimeV1['series:14610135'].seconds,10);
+  assert.equal(api.local.kinoSeriesEpisodeProgressV1,undefined);
+  assert.equal(api.local.kinoPlaybackProgressV1,undefined);
+  assert.equal(await api.resumeIdentifyFilm(7),null);
+  const observed=await api.saveEpisodeObservation({season:1,episode:8},api.frame);
+  assert.equal(observed.ok,true);
+  assert.equal((await api.checkpoint(8,60)).ok,true);
+  assert.equal(await api.recordSeriesPlaybackSample(payload,{...api.frame,url:'https://evil.test/'}),null);
+});
+test('manifest permits .lol without wildcard permissions',()=>{
+  const m=JSON.parse(fs.readFileSync(path.join(__dirname,'..','manifest.json'),'utf8'));
+  assert.ok(m.host_permissions.includes('https://brogiro.lol/*'));
+  assert.ok(m.content_scripts.some(e=>e.matches.includes('https://brogiro.lol/*')&&e.js.includes('episode-detector.js')));
+  assert.ok(!m.host_permissions.includes('<all_urls>'));
 });
