@@ -1686,7 +1686,7 @@ async function resumeIdentifyFilm(tabId) {
   if (direct && direct.type !== 'film') return null;
   if (direct?.type === 'film' &&
       [resumeOrigin(WATCH_BASE), resumeOrigin(FALLBACK_WATCH_BASE),
-        'https://brogiro.cfd', 'https://brogiro.top'].includes(origin)) {
+        'https://brogiro.cfd', 'https://brogiro.top', 'https://brogiro.lol'].includes(origin)) {
     const session = await getSession(tabId);
     // Series players sometimes use /film/<id>. A verified series session or
     // a still-valid player episode selection overrides that route.
@@ -1815,6 +1815,10 @@ async function saveResumeProgress(payload, sender) {
   // Serialize writes to prevent a racing old storage snapshot from overwriting
   // another tab's progress. No storage API calls from the iframe itself.
   const write = async () => {
+    const confirmed = await resumeIdentifyFilm(sender.tab.id);
+    if (!confirmed || confirmed.id !== film.id ||
+        await trustedSeriesTab(sender.tab.id))
+      return {ok:false, skipped:'film identity changed while queued'};
     const store = await chrome.storage.local.get(RESUME_STORAGE_KEY);
     const entries = store[RESUME_STORAGE_KEY] &&
       typeof store[RESUME_STORAGE_KEY] === 'object' &&
@@ -1881,7 +1885,7 @@ async function injectResumeIntoOpenTabs() {
         });
       }
       const episodeFrames = (frames || []).filter(frame =>
-        ['https://brogiro.cfd', 'https://brogiro.top',
+        ['https://brogiro.cfd', 'https://brogiro.top', 'https://brogiro.lol',
           'https://theatre.stravers.live']
           .includes(resumeOrigin(frame.url)))
         .map(frame => frame.frameId);
@@ -1930,6 +1934,20 @@ chrome.tabs.onRemoved.addListener(tabId => {
   void chrome.storage.session.remove(pendingResumeKey(tabId)).catch(() => {});
 });
 
+// Single time source; episode checkpoints do not gate or duplicate time.
+async function recordSeriesPlaybackSample(payload, sender) {
+  if (!validatePlaybackEvent(payload) || !resumeSourceIsTrusted(sender) ||
+      !await chrome.permissions.contains({origins:[RESUME_PLAYER_ORIGIN]}))
+    return null;
+  const series = await trustedSeriesTab(sender.tab.id, {
+    playerConfirmed: payload.seriesSelector === true
+  });
+  if (!series) return null;
+  const key = 'series:' + series.id;
+  await statsRecordVerifiedTime(key, payload);
+  return {ok:true, key, statsOnly:true};
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.action === 'kinoResumeArm') {
     armResumeForTab(message.tabId, message.filmId, sender)
@@ -1948,10 +1966,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.action !== 'kinoPlaybackProgress') return false;
-  saveResumeProgress(message.payload, sender)
-    .then(async result => {
-      // Count only playback samples already accepted as verified film progress.
-      if (result?.ok) {
+  (async () => {
+    const seriesResult = await recordSeriesPlaybackSample(message.payload, sender);
+    if (seriesResult) return seriesResult;
+    if (message.payload?.seriesSelector === true)
+      return {ok:false, skipped:'unverified series identity'};
+    const result = await saveResumeProgress(message.payload, sender);
+    if (result?.ok) {
         await statsRememberCompletion(result.key, result.completed)
           .catch(error => console.warn('[KinoHelper stats] Film catalog:', error));
         if (result.newlyCompleted &&
@@ -1963,8 +1984,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await statsRecordVerifiedTime(result.key, message.payload)
           .catch(error => console.warn('[KinoHelper stats] Film time:', error));
       }
-      sendResponse(result);
-    })
+    return result;
+  })().then(sendResponse)
     .catch(error => sendResponse({ ok: false, error: error.message }));
   return true;
 });
@@ -1985,16 +2006,19 @@ async function trustedSeriesTab(tabId, { playerConfirmed = false } = {}) {
   const tab = await chrome.tabs.get(tabId);
   if (!tab?.url) return null;
   const origin = resumeOrigin(tab.url);
-  if (!['https://brogiro.cfd', 'https://brogiro.top', resumeOrigin(WATCH_BASE),
-    resumeOrigin(FALLBACK_WATCH_BASE)].includes(origin)) return null;
   const direct = parseMedia(tab.url);
   const session = await getSession(tabId);
+  const knownOrigin = ['https://brogiro.cfd', 'https://brogiro.top', 'https://brogiro.lol',
+    resumeOrigin(WATCH_BASE), resumeOrigin(FALLBACK_WATCH_BASE)].includes(origin);
+  const trackedOrigin = origin && origin !== KINOPOISK_BASE &&
+    session?.currentUrl === tab.url && session.recognizedOrigins?.includes(origin) &&
+    (!direct || String(session.id) === direct.id);
+  if (!knownOrigin && !trackedOrigin) return null;
 
   if (direct?.type === 'series') {
-    // A typed /series/ URL is stronger evidence than a stale /film/ session.
-    if (session && session.currentUrl === tab.url &&
-        String(session.id) !== String(direct.id)) return null;
-    return { id: String(direct.id), title: session?.title || tab.title || '' };
+    // Typed route wins over stale session metadata.
+    return { id: String(direct.id),
+      title: String(session?.id) === direct.id ? session.title || tab.title || '' : tab.title || '' };
   }
 
   if (direct?.type === 'film') {
@@ -2005,8 +2029,13 @@ async function trustedSeriesTab(tabId, { playerConfirmed = false } = {}) {
         String(session.id) !== String(direct.id)) return null;
     const observed = (await chrome.storage.session.get(episodeKey(tabId)))
       [episodeKey(tabId)];
-    if (!playerConfirmed && !resolvedEpisode(observed, direct.id)) return null;
-    return { id: String(direct.id), title: session?.title || tab.title || '' };
+    const priorTime = (await chrome.storage.local.get(STATS_TIME_KEY))[STATS_TIME_KEY];
+    const knownSeries = (session?.type === 'series' && String(session.id) === direct.id) ||
+      (Number.isFinite(priorTime?.['series:' + direct.id]?.seconds) &&
+        priorTime['series:' + direct.id].seconds > 0);
+    if (!playerConfirmed && !knownSeries && !resolvedEpisode(observed, direct.id)) return null;
+    return { id: String(direct.id),
+      title: String(session?.id) === direct.id ? session.title || tab.title || '' : tab.title || '' };
   }
 
   if (session?.type !== 'series' || !/^[1-9]\d{0,12}$/.test(String(session.id)) ||
@@ -2035,7 +2064,7 @@ async function saveEpisodeObservation(payload, sender) {
   if (sender?.id !== chrome.runtime.id ||
       !Number.isInteger(sender.tab?.id) ||
       !Number.isInteger(sender.frameId) ||
-      !['https://brogiro.cfd', 'https://brogiro.top',
+      !['https://brogiro.cfd', 'https://brogiro.top', 'https://brogiro.lol',
         'https://theatre.stravers.live']
         .includes(originOfEpisodeSender(sender))) return { ok: false };
   const clearing = payload?.clear === true;
@@ -2430,9 +2459,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (result?.ok) {
         await statsRememberCompletion(result.key, result.completed)
           .catch(error => console.warn('[KinoHelper stats] Episode catalog:', error));
-        await statsRecordVerifiedTime(
-          'series:' + String(result.key).split(':')[1], message.payload
-        ).catch(error => console.warn('[KinoHelper stats] Series time:', error));
+        // Time is recorded only by the common playback tracker.
       }
       sendResponse(result);
     })
@@ -2461,7 +2488,10 @@ function statsRecordVerifiedTime(mediaKey, payload) {
     // asynchronous messages and distinguishes independent playback sessions.
     const counterKey = STATS_COUNTER_PREFIX + token;
     const counter = (await chrome.storage.session.get(counterKey))[counterKey];
-    if (counter && counter.mediaKey !== mediaKey) return;
+    // Promote a verified film-shaped series without replaying its counter.
+    if (counter && counter.mediaKey !== mediaKey &&
+        !(mediaKey.startsWith('series:') &&
+          counter.mediaKey === 'film:' + mediaKey.slice(7))) return;
     const before = counter && Number.isFinite(counter.total) ? counter.total : 0;
     if (total <= before) return;
     // Cap unexpectedly large gaps rather than inventing hours on resume,
