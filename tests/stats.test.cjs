@@ -109,9 +109,9 @@ function runtime() {
     get:async key=>({[key]:data[kind][key]}),
     set:async obj=>Object.assign(data[kind],obj)
   });
-  const chrome = {storage:{local:area('local'),session:area('session')}};
-  const functions = new Function('chrome',source.slice(start) +
-    ';return {statsRecordVerifiedTime,statsRememberCompletion};')(chrome);
+  const chrome = {storage:{local:area('local'),session:area('session')},runtime:{onMessage:{addListener(){}}}};
+  const functions = new Function('chrome','importScripts',source.slice(start) +
+    ';return {statsRecordVerifiedTime,statsRememberCompletion};')(chrome,()=>{});
   return {...functions,data};
 }
 
@@ -125,8 +125,12 @@ test('watch time is deduplicated, capped and movie-isolated', async () => {
   assert.equal(api.data.local.kinoStatsWatchTimeV1['film:101'].seconds,12);
   await api.statsRecordVerifiedTime('film:101',payload(200));
   assert.equal(api.data.local.kinoStatsWatchTimeV1['film:101'].seconds,27);
-  await api.statsRecordVerifiedTime('series:101',payload(300));
-  assert.equal(api.data.local.kinoStatsWatchTimeV1['series:101'],undefined);
+  await api.statsRecordVerifiedTime('series:101',payload(205));
+  assert.equal(api.data.local.kinoStatsWatchTimeV1['series:101'].seconds,5);
+  await api.statsRecordVerifiedTime('film:101',payload(210));
+  await api.statsRecordVerifiedTime('series:202',payload(210));
+  assert.equal(api.data.local.kinoStatsWatchTimeV1['film:101'].seconds,27);
+  assert.equal(api.data.local.kinoStatsWatchTimeV1['series:202'],undefined);
 });
 
 test('completed content cannot be undone by a later checkpoint', async () => {
@@ -252,4 +256,18 @@ test('known series metadata repairs film-shaped playback time without invented e
   assert.equal(model.startedSeries,1);
   assert.equal(model.completedSeries,1);
   assert.equal(model.finishedEpisodes,0);
+});
+
+test('old film-shaped time is reclassified by typed history or existing series time without duplication',()=>{
+  const input={watchTime:{'film:14610135':{seconds:28000},'series:14610135':{seconds:120},
+    'film:1343910':{seconds:3600},'film:101':{seconds:1800}},
+    history:[{url:'https://brogiro.top/series/1343910/'},{url:'https://evil.test/series/101/'}]};
+  const first=core.summarize(input), second=core.summarize(input);
+  assert.equal(first.seriesSeconds,31720);
+  assert.equal(first.filmSeconds,1800);
+  assert.equal(first.totalSeconds,33520);
+  assert.equal(first.reclassifiedSeconds,31600);
+  assert.equal(first.finishedEpisodes,0);
+  assert.deepEqual(first,second);
+  assert.equal(input.watchTime['film:14610135'].seconds,28000);
 });
