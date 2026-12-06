@@ -56,6 +56,8 @@
     }
     // A provider may label a verified series as /film/<id>. Prefer its
     // known Kinopoisk series type without inventing watched episodes.
+    const verifiedEpisodeSeries = new Set(seriesMap.keys());
+    const acceptsSeries = id => knownType(id) !== 'film' || verifiedEpisodeSeries.has('series:' + id);
     const knownSeriesTypes = new Set(seriesMap.keys());
     for (const [id, entry] of Object.entries(valid(mediaTypes) ? mediaTypes : {})) {
       if (/^[1-9]\d{0,12}$/.test(id) && entry?.type === 'series') knownSeriesTypes.add('series:' + id);
@@ -64,7 +66,7 @@
       const unknown = /^unknown:([1-9]\d{0,12})$/.exec(key);
       const seriesKey = /^series:[1-9]\d{0,12}$/.test(key) ? key :
         unknown && knownType(unknown[1]) === 'series' ? 'series:' + unknown[1] : null;
-      if (seriesKey && num(entry?.seconds) > 0) {
+      if (seriesKey && acceptsSeries(seriesKey.slice(7)) && num(entry?.seconds) > 0) {
         knownSeriesTypes.add(seriesKey);
         seriesMap.set(seriesKey, true);
       }
@@ -72,21 +74,21 @@
     // Trusted typed history is evidence of type, not completed episodes.
     for (const row of Array.isArray(history) ? history : []) {
       const match = /^https:\/\/(?:www\.kinopoisk\.ru|www\.kinokino\.vip|flcksbr\.top|brogiro\.(?:cfd|top|lol))\/series\/([1-9]\d{0,12})(?:[/?#]|$)/i.exec(String(row?.url || ''));
-      if (match) knownSeriesTypes.add('series:' + match[1]);
+      if (match && acceptsSeries(match[1])) knownSeriesTypes.add('series:' + match[1]);
     }
     for (const [key, entry] of Object.entries(valid(genres) ? genres : {})) {
-      if (/^series:[1-9]\d{0,12}$/.test(key) &&
+      if (/^series:[1-9]\d{0,12}$/.test(key) && acceptsSeries(key.slice(7)) &&
           Array.isArray(entry?.genres) && entry.genres.length)
         knownSeriesTypes.add(key);
     }
     for (const [key, entry] of Object.entries(valid(ratings) ? ratings : {})) {
       const grade = Number(entry?.rating);
-      if (/^series:[1-9]\d{0,12}$/.test(key) &&
+      if (/^series:[1-9]\d{0,12}$/.test(key) && acceptsSeries(key.slice(7)) &&
           Number.isInteger(grade) && grade >= 1 && grade <= 10)
         knownSeriesTypes.add(key);
     }
     for (const [key, entry] of Object.entries(valid(watched) ? watched : {})) {
-      if (/^series:[1-9]\d{0,12}$/.test(key) && entry?.watched === true)
+      if (/^series:[1-9]\d{0,12}$/.test(key) && acceptsSeries(key.slice(7)) && entry?.watched === true)
         knownSeriesTypes.add(key);
     }
     // Convert historical film-shaped checkpoints before taking the local
@@ -106,7 +108,8 @@
       if(!entry || entry.watched!==true || identity(key)!==key)continue;
       const corrected = key.startsWith('film:') &&
         knownSeriesTypes.has('series:' + key.slice(5))
-        ? 'series:' + key.slice(5) : key;
+        ? 'series:' + key.slice(5) : key.startsWith('series:') && !acceptsSeries(key.slice(7))
+        ? 'film:' + key.slice(7) : key;
       if(corrected.startsWith('film:')) {
         kpWatchedFilms.add(corrected);
         const earlier=filmMap.get(corrected);
@@ -147,7 +150,7 @@
         else unknownSeconds += seconds;
         continue;
       }
-      if (key.startsWith('series:') ||
+      if ((key.startsWith('series:') && acceptsSeries(key.slice(7))) ||
           (key.startsWith('film:') &&
             (seriesMap.has('series:' + key.slice(5)) ||
               knownSeriesTypes.has('series:' + key.slice(5)))))
