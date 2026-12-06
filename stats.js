@@ -11,7 +11,7 @@
   const KEYS = ['kinoPlaybackProgressV1', 'kinoSeriesEpisodeProgressV1',
     'kinoStatsLibraryV1', 'kinoStatsWatchTimeV1', 'kinoStatsGenresV1', 'kinoStatsRatingsV1',
     'kinoStatsProfileId', 'kinoStatsProfileImportV1', 'kinoStatsImportJobV2',
-    'kinoStatsWatchedV1'];
+    'kinoStatsWatchedV1', 'kinoMediaTypesV1'];
   const palette = { film: '#f36a35', series: '#8a6aea', other: '#a9b0bb' };
   const els = id => document.getElementById(id);
   const versionNode = els('appVersion');
@@ -239,6 +239,8 @@
       {name:'Сериалы',value:model.seriesSeconds,color:palette.series,
         valueLabel:displayTime(model.seriesSeconds)}
     ];
+    if (model.unknownSeconds > 0) times.push({name:'Уточняется',value:model.unknownSeconds,
+      color:palette.other,valueLabel:displayTime(model.unknownSeconds)});
     createSvgChart(els('statsTimeChart'), times, 'Реальное время просмотра',
       {big:true,center:displayTime(model.totalSeconds),sub:'всего'});
     makeLegend(els('statsTimeLegend'),times);
@@ -303,7 +305,7 @@
         library:values.kinoStatsLibraryV1,
         watchTime:values.kinoStatsWatchTimeV1,
         genres:values.kinoStatsGenresV1,
-        ratings,watched,history,profileId
+        ratings,watched,history,mediaTypes:values.kinoMediaTypesV1,profileId
       });
       render(lastData);
       updateImportProgress(values.kinoStatsImportJobV2);

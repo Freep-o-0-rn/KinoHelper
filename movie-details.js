@@ -94,6 +94,7 @@ window.KinoMovieDetails = (() => {
                 doc.querySelector('meta[name="description"]')?.content
             );
         }
+        result.canonicalUrl = doc.querySelector('link[rel="canonical"]')?.getAttribute('href') || '';
         return result;
     }
 
@@ -114,7 +115,19 @@ window.KinoMovieDetails = (() => {
         });
         if (!response.ok) throw new Error('Страница фильма: HTTP ' + response.status);
         const html = await response.text();
-        return parsePage(html);
+        const details = parsePage(html);
+        try {
+            const final = new URL(response.url);
+            const canonical = new URL(details.canonicalUrl, final);
+            const match = /^\/(film|series)\/([1-9]\d{0,12})\/?$/.exec(canonical.pathname);
+            const finalMatch = /^\/(film|series)\/([1-9]\d{0,12})\/?$/.exec(final.pathname);
+            if (details.canonicalUrl && canonical.origin === 'https://www.kinopoisk.ru' &&
+                final.origin === canonical.origin && match?.[2] === String(media.id) && finalMatch?.[2] === String(media.id)) {
+                void chrome.runtime.sendMessage({action:'kinoRememberCatalogType',id:media.id,
+                    canonicalUrl:canonical.href}).catch(()=>{});
+            }
+        } catch {}
+        return details;
     }
 
     let genreStatsQueue = Promise.resolve();

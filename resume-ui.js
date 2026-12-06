@@ -5,6 +5,7 @@
   const PROGRESS_KEY = 'kinoPlaybackProgressV1';
   const SERIES_KEY = 'kinoSeriesEpisodeProgressV1';
   const COVERAGE_KEY = 'kinoPlaybackCoverageV1';
+  const TYPE_KEY = 'kinoMediaTypesV1';
   const HISTORY_KEY = 'kinopoiskHistory';
   const DISMISS_KEY = 'kinoLastViewDismissedV1';
   const panel = document.getElementById('resumeLast');
@@ -24,6 +25,7 @@
   let progress = Object.create(null);
   let episodeProgress = Object.create(null);
   let coverage = Object.create(null);
+  let mediaTypes = Object.create(null);
   let history = [];
   let currentKey = '';
   let activeWatchPage = false;
@@ -74,7 +76,7 @@
   }
 
   function positionFor(key) {
-    if (!/^film:\d+$/.test(key)) return null;
+    if (!/^film:\d+$/.test(key) || mediaTypes[key.slice(5)]?.type === 'series') return null;
     const item = progress[key];
     return validEntry(item) && key === 'film:' + String(item.id) ? item : null;
   }
@@ -117,7 +119,7 @@
     // is display-only; it must never authorize saving or restoring a video.
     const labeledSeries = /\(\s*(?:сериал|series)(?:\s+\d{4}(?:[-–—]\d{4})?)?\s*\)\s*$/i
       .test(String(entry?.title || ''));
-    return latestSeriesEpisode(media.id) || labeledSeries
+    return mediaTypes[media.id]?.type === 'series' || latestSeriesEpisode(media.id) || labeledSeries
       ? { ...media, type: 'series', key: 'series:' + media.id }
       : media;
   }
@@ -426,12 +428,14 @@
       // A single IPC read instead of three separate Chrome storage calls.
       // This path runs frequently while the player saves its 5s checkpoints.
       const snapshot = await chrome.storage.local.get([
-        PROGRESS_KEY, SERIES_KEY, COVERAGE_KEY
+        PROGRESS_KEY, SERIES_KEY, COVERAGE_KEY, TYPE_KEY
       ]);
       if (sequence !== storageReadSequence) return;
       const stored = snapshot[PROGRESS_KEY];
       const episodes = snapshot[SERIES_KEY];
       const segments = snapshot[COVERAGE_KEY];
+      const types = snapshot[TYPE_KEY];
+      mediaTypes = types && typeof types === 'object' && !Array.isArray(types) ? types : Object.create(null);
       coverage = segments&&typeof segments==='object'&&!Array.isArray(segments)
         ?segments:Object.create(null);
       progress = stored && typeof stored === 'object' && !Array.isArray(stored)
@@ -528,7 +532,7 @@
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' &&
-        (changes[PROGRESS_KEY]||changes[SERIES_KEY]||changes[COVERAGE_KEY]))
+        (changes[PROGRESS_KEY]||changes[SERIES_KEY]||changes[COVERAGE_KEY]||changes[TYPE_KEY]))
       void readStorage();
     if (area === 'session' && changes[DISMISS_KEY]) {
       dismissedIdentity = typeof changes[DISMISS_KEY].newValue === 'string'

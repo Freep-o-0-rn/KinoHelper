@@ -341,6 +341,8 @@ async function findPosterOnMoviePage(payload) {
   });
   if (!response.ok) throw new Error('Страница фильма: HTTP ' + response.status);
   const html = await response.text();
+  const catalogType = MediaClassifier.pageType(html, response.url, media.id);
+  if (catalogType) void MediaClassifier.remember(media.id,catalogType,'catalog').catch(()=>{});
 
   function verified(raw) {
     try {
@@ -685,6 +687,7 @@ async function getSearchMovieMetadata(payload) {
       movie = await fetchMetadata(MOVIE_PREVIEW_CARD_QUERY);
     }
     if (!movie) throw new Error("Не удалось получить карточку фильма");
+    MediaClassifier.fromMovie(movie, media.id);
 
     const title = String(movie.title?.russian || movie.title?.original || "")
       .replace(/\s+/g, " ").trim();
@@ -751,6 +754,7 @@ async function getMovieRating(payload) {
 
       const publicResult = await publicResponse.json();
       const publicMovie = publicResult?.data?.movie;
+      MediaClassifier.fromMovie(publicMovie, media.id);
       return {
         authorized: false,
         rating: null,
@@ -764,6 +768,7 @@ async function getMovieRating(payload) {
 
     const result = await response.json();
     const movie = result?.data?.movie;
+    MediaClassifier.fromMovie(movie, media.id);
     const previewMeta = getMoviePreviewMeta(movie);
     const errors = Array.isArray(result?.errors) ? result.errors : [];
     const details = errors.map(error => error?.message).filter(Boolean).join(" ");
@@ -1649,6 +1654,122 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // No player control or seek. Series deliberately excluded until episode identity
 // is independently verified, to prevent restoring an unrelated episode.
 // -------------------------
+// 1.596: durable media identity. No season/episode guesses from duration.
+const MediaClassifier = (() => {
+  const KEY = 'kinoMediaTypesV1', RETRY_MS = 600000;
+  const pending = new Map();
+  let writes = Promise.resolve();
+  const validId = id => /^[1-9]\d{0,12}$/.test(String(id));
+  const validType = t => t === 'film' || t === 'series';
+  function route(raw,id) {
+    try {
+      if (!raw) return null;
+      const u=new URL(raw,KINOPOISK_BASE);
+      if (u.origin!==KINOPOISK_BASE) return null;
+      const m=/^\/(film|series)\/([1-9]\d{0,12})\/?$/.exec(u.pathname);
+      return m && m[2]===String(id) ? m[1] : null;
+    } catch { return null; }
+  }
+  function fromTypename(name) {
+    if (['Film','Movie'].includes(name)) return 'film';
+    if (['TvSeries','TVSeries','MiniSeries','TvShow','TVEpisode','TvEpisode'].includes(name)) return 'series';
+    return null;
+  }
+  function attrs(tag) {
+    const a=Object.create(null);
+    for(const m of tag.matchAll(/([\w:-]+)\s*=\s*(["'])([\s\S]*?)\2/g))
+      a[m[1].toLowerCase()]=m[3];
+    return a;
+  }
+  function pageType(html,finalUrl,id) {
+    // Verify the final official page and the exact ID, not the requested path.
+    if (!route(finalUrl,id) || typeof html!=='string') return null;
+    const canon=new Set(), types=new Set();
+    for(const tag of html.match(/<link\b[^>]*>/gi)||[]) {
+      const a=attrs(tag);
+      if(!String(a.rel||'').toLowerCase().split(/\s+/).includes('canonical'))continue;
+      const t=route(a.href,id);
+      if(!t)return null;
+      canon.add(t);
+    }
+    for(const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)){
+      if(attrs(m[1]).type!=='application/ld+json')continue;
+      try {
+        const root=JSON.parse(m[2]);
+        for(const n of (Array.isArray(root)?root:[root]).flatMap(x=>Array.isArray(x?.['@graph'])?x['@graph']:[x])){
+          if(!route(n?.url||n?.['@id']||n?.mainEntityOfPage?.['@id'],id))continue;
+          for(const t of [].concat(n?.['@type']||[]).map(fromTypename).filter(Boolean))types.add(t);
+        }
+      }catch{}
+    }
+    for(const m of html.matchAll(/<h[1-4]\b[^>]*>\s*(О фильме|О сериале)\s*<\/h[1-4]\s*>/gi))
+      types.add(m[1].toLowerCase()==='о сериале'?'series':'film');
+    if(canon.size>1||types.size>1)return null;
+    const c=[...canon][0],t=[...types][0];
+    return c&&t&&c!==t?null:c||t||null;
+  }
+  async function get(id) {
+    if(!validId(id))return null;
+    const entry=(await chrome.storage.local.get(KEY))[KEY]?.[String(id)];
+    return entry&&(validType(entry.type)||entry.type==='unknown')?entry:null;
+  }
+  function write(id,e={}) {
+    if(!validId(id))return Promise.resolve(null);
+    id=String(id);
+    const task=async()=>{
+      const raw=(await chrome.storage.local.get(KEY))[KEY];
+      const map=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+      const old=map[id]||{};
+      const playerSeries=old.playerSeries===true||e.source==='player';
+      const routeSeries=old.routeSeries===true||e.source==='route';
+      const catalogType=e.source==='catalog'&&validType(e.type)?e.type:validType(old.catalogType)?old.catalogType:null;
+      // A verified selector is stronger than a film-shaped provider URL.
+      const type=playerSeries?'series':catalogType||(routeSeries?'series':'unknown');
+      const source=playerSeries?'player':catalogType?'catalog':routeSeries?'route':'unknown';
+      const conflict=Boolean((playerSeries||routeSeries)&&catalogType==='film');
+      const checkedAt=e.checkedAt||old.checkedAt||0;
+      const next={type,source,playerSeries,routeSeries,catalogType,conflict,checkedAt,updatedAt:old.updatedAt||Date.now()};
+      if(Object.keys(next).some(k=>next[k]!==old[k])){
+        next.updatedAt=Date.now();
+        await chrome.storage.local.set({[KEY]:{...map,[id]:next}});
+      }
+      return next;
+    };
+    const result=writes.then(task,task);writes=result.catch(()=>{});return result;
+  }
+  function remember(id,type,source) {
+    if(!validType(type)||!['player','route','catalog'].includes(source)||(source!=='catalog'&&type!=='series'))return Promise.resolve(null);
+    return write(id,{type,source});
+  }
+  function fromMovie(movie,id) {
+    if(String(movie?.id)!==String(id))return;
+    const t=fromTypename(movie?.__typename);
+    if(t)void remember(id,t,'catalog').catch(()=>{});
+  }
+  function check(id,hint='film') {
+    if(!validId(id)||typeof fetch!=='function')return;
+    id=String(id);
+    if(pending.has(id))return pending.get(id);
+    const task=(async()=>{
+      const saved=await get(id);
+      if(saved?.catalogType&&!saved.conflict)return saved;
+      if(Date.now()-(saved?.checkedAt||0)<RETRY_MS)return saved;
+      await write(id,{checkedAt:Date.now()});
+      const first=hint==='series'?'series':'film';
+      for(const kind of [first,first==='series'?'film':'series']){
+        const response=await fetch(KINOPOISK_BASE+'/'+kind+'/'+id+'/',{credentials:'include',signal:AbortSignal.timeout(6500)});
+        if(response.status===404&&kind===first)continue;
+        if(!response.ok)return null;
+        const t=pageType(await response.text(),response.url,id);
+        return t?remember(id,t,'catalog'):null;
+      }
+      return null;
+    })().catch(()=>null).finally(()=>pending.delete(id));
+    pending.set(id,task);return task;
+  }
+  return {KEY,get,remember,fromMovie,fromTypename,pageType,route,check};
+})();
+
 const RESUME_STORAGE_KEY = 'kinoPlaybackProgressV1';
 const RESUME_PLAYER_ORIGIN = 'https://theatre.stravers.live/*';
 const RESUME_PLAYER_HOST = 'theatre.stravers.live';
@@ -1682,6 +1803,7 @@ async function resumeIdentifyFilm(tabId) {
   // Recovered session may have no longer existed after redirect. A stable
   // /film/<id> path on the known parent site is an independent identity.
   const direct = parseMedia(tab.url);
+  if (direct && (await MediaClassifier.get(direct.id))?.type === 'series') return null;
   // An explicit series URL must NEVER inherit an old film watch session.
   if (direct && direct.type !== 'film') return null;
   if (direct?.type === 'film' &&
@@ -1703,6 +1825,7 @@ async function resumeIdentifyFilm(tabId) {
 
   const session = await getSession(tabId);
   if (session?.type !== 'film' || !/^\d+$/.test(String(session.id))) return null;
+  if ((await MediaClassifier.get(session.id))?.type === 'series') return null;
   // The active top-level page must be a known step in the tracked watch chain.
   if (!Array.isArray(session.recognizedOrigins) ||
       !session.recognizedOrigins.includes(origin) ||
@@ -1782,7 +1905,7 @@ async function acknowledgeResume(sender, position) {
   return { ok: true };
 }
 
-async function saveResumeProgress(payload, sender) {
+async function saveResumeProgress(payload, sender, { provisional = false } = {}) {
   const item = validatePlaybackEvent(payload);
   if (!item || !resumeSourceIsTrusted(sender)) {
     return { ok: false, skipped: 'invalid source or progress' };
@@ -1835,6 +1958,7 @@ async function saveResumeProgress(payload, sender) {
     // verified session creates a fresh unfinished entry.
     entries[key] = {
       type: 'film',
+      ...(provisional ? {typeStatus:'unknown'} : {}),
       id: film.id,
       title: safeTitle || older?.title || 'Фильм №' + film.id,
       position: item.position,
@@ -1855,7 +1979,7 @@ async function saveResumeProgress(payload, sender) {
       [RESUME_STORAGE_KEY]: Object.fromEntries(kept)
     });
     return { ok: true, key, position: item.position, completed,
-      newlyCompleted: completed && !Boolean(older?.completed) };
+      newlyCompleted: completed && (!Boolean(older?.completed) || older?.typeStatus === 'unknown') };
   };
   const result = resumeWriteQueue.then(write, write);
   resumeWriteQueue = result.catch(error => {
@@ -1949,6 +2073,13 @@ async function recordSeriesPlaybackSample(payload, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.action === 'kinoRememberCatalogType') {
+    if (sender?.id !== chrome.runtime.id || !sender?.url?.startsWith(chrome.runtime.getURL(''))) return false;
+    const type = MediaClassifier.route(message.canonicalUrl,message.id);
+    if (!type) { sendResponse({ok:false}); return false; }
+    MediaClassifier.remember(message.id,type,'catalog').then(()=>sendResponse({ok:true})).catch(()=>sendResponse({ok:false}));
+    return true;
+  }
   if (message?.action === 'kinoResumeArm') {
     armResumeForTab(message.tabId, message.filmId, sender)
       .then(sendResponse).catch(error => sendResponse({ ok: false, error: error.message }));
@@ -1971,17 +2102,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (seriesResult) return seriesResult;
     if (message.payload?.seriesSelector === true)
       return {ok:false, skipped:'unverified series identity'};
-    const result = await saveResumeProgress(message.payload, sender);
+    if (!validatePlaybackEvent(message.payload) || !resumeSourceIsTrusted(sender)) return {ok:false,skipped:'invalid sample'};
+    const candidate = await resumeIdentifyFilm(sender.tab.id);
+    const kind = candidate ? (await MediaClassifier.get(candidate.id))?.type : null;
+    const provisional = Boolean(candidate && kind !== 'film');
+    if (candidate && provisional) void MediaClassifier.check(candidate.id,'film');
+    const result = await saveResumeProgress(message.payload, sender, {provisional});
     if (result?.ok) {
-        await statsRememberCompletion(result.key, result.completed)
+        if (!provisional) await statsRememberCompletion(result.key, result.completed)
           .catch(error => console.warn('[KinoHelper stats] Film catalog:', error));
-        if (result.newlyCompleted &&
+        if (!provisional && result.newlyCompleted &&
             typeof self !== 'undefined' &&
             self.KinoWatchlistAutoComplete?.onFilmCompleted) {
           await self.KinoWatchlistAutoComplete.onFilmCompleted(result.key)
             .catch(error => console.warn('[KinoHelper] Auto watchlist transfer:',error));
         }
-        await statsRecordVerifiedTime(result.key, message.payload)
+        const timeKey = provisional ? 'unknown:' + candidate.id : result.key;
+        await statsRecordVerifiedTime(timeKey, message.payload)
           .catch(error => console.warn('[KinoHelper stats] Film time:', error));
       }
     return result;
@@ -2016,6 +2153,9 @@ async function trustedSeriesTab(tabId, { playerConfirmed = false } = {}) {
   if (!knownOrigin && !trackedOrigin) return null;
 
   if (direct?.type === 'series') {
+    const known = await MediaClassifier.remember(direct.id,'series',playerConfirmed ? 'player' : 'route');
+    void MediaClassifier.check(direct.id,'series');
+    if (known?.type === 'film') return null;
     // Typed route wins over stale session metadata.
     return { id: String(direct.id),
       title: String(session?.id) === direct.id ? session.title || tab.title || '' : tab.title || '' };
@@ -2030,10 +2170,15 @@ async function trustedSeriesTab(tabId, { playerConfirmed = false } = {}) {
     const observed = (await chrome.storage.session.get(episodeKey(tabId)))
       [episodeKey(tabId)];
     const priorTime = (await chrome.storage.local.get(STATS_TIME_KEY))[STATS_TIME_KEY];
-    const knownSeries = (session?.type === 'series' && String(session.id) === direct.id) ||
+    const classified = await MediaClassifier.get(direct.id);
+    const knownSeries = classified?.type === 'series' || (session?.type === 'series' && String(session.id) === direct.id) ||
       (Number.isFinite(priorTime?.['series:' + direct.id]?.seconds) &&
         priorTime['series:' + direct.id].seconds > 0);
-    if (!playerConfirmed && !knownSeries && !resolvedEpisode(observed, direct.id)) return null;
+    const selected = resolvedEpisode(observed, direct.id);
+    if (!playerConfirmed && !knownSeries && !selected) return null;
+    const confirmed = await MediaClassifier.remember(direct.id,'series',playerConfirmed || selected ? 'player' : 'route');
+    void MediaClassifier.check(direct.id,'series');
+    if (confirmed?.type !== 'series') return null;
     return { id: String(direct.id),
       title: String(session?.id) === direct.id ? session.title || tab.title || '' : tab.title || '' };
   }
@@ -2042,6 +2187,9 @@ async function trustedSeriesTab(tabId, { playerConfirmed = false } = {}) {
       !Array.isArray(session.recognizedOrigins) ||
       !session.recognizedOrigins.includes(origin) ||
       session.currentUrl !== tab.url) return null;
+  const confirmed = await MediaClassifier.remember(session.id,'series',playerConfirmed ? 'player' : 'route');
+  void MediaClassifier.check(session.id,'series');
+  if (confirmed?.type !== 'series') return null;
   return { id: String(session.id), title: session.title || tab.title || '' };
 }
 
@@ -2478,7 +2626,7 @@ let statsTimeQueue = Promise.resolve();
 
 function statsRecordVerifiedTime(mediaKey, payload) {
   const task = async () => {
-    if (!/^(?:film|series):[1-9]\d{0,12}$/.test(mediaKey)) return;
+    if (!/^(?:film|series|unknown):[1-9]\d{0,12}$/.test(mediaKey)) return;
     const token = String(payload?.statsTrackingId || '');
     const total = Number(payload?.playedSeconds);
     if (!/^[\w-]{20,80}$/.test(token) ||
@@ -2491,7 +2639,9 @@ function statsRecordVerifiedTime(mediaKey, payload) {
     // Promote a verified film-shaped series without replaying its counter.
     if (counter && counter.mediaKey !== mediaKey &&
         !(mediaKey.startsWith('series:') &&
-          counter.mediaKey === 'film:' + mediaKey.slice(7))) return;
+          counter.mediaKey === 'film:' + mediaKey.slice(7)) &&
+        !((mediaKey.startsWith('film:') || mediaKey.startsWith('series:')) &&
+          counter.mediaKey === 'unknown:' + mediaKey.split(':')[1])) return;
     const before = counter && Number.isFinite(counter.total) ? counter.total : 0;
     if (total <= before) return;
     // Cap unexpectedly large gaps rather than inventing hours on resume,

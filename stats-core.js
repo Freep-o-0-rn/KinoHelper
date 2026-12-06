@@ -12,7 +12,8 @@
   const valid = value => value && typeof value === 'object' && !Array.isArray(value);
   const num = value => Number.isFinite(value) && value >= 0 ? value : 0;
   function summarize({ films = {}, episodes = {}, library = {}, watchTime = {}, genres = {},
-    ratings = {}, watched = {}, history = [], profileId = '' } = {}) {
+    ratings = {}, watched = {}, history = [], mediaTypes = {}, profileId = '' } = {}) {
+    const knownType = id => ['film','series'].includes(mediaTypes?.[id]?.type) ? mediaTypes[id].type : null;
     const filmMap = new Map(), seriesMap = new Map();
     let finishedFilms = 0, unfinishedFilms = 0, finishedEpisodes = 0;
     for (const [key, entry] of Object.entries(valid(films) ? films : {})) {
@@ -20,6 +21,7 @@
           !entry || entry.type !== 'film' || String(entry.id) !== key.slice(5) ||
           !Number.isFinite(entry.duration) || entry.duration < 60 ||
           !Number.isFinite(entry.position) || entry.position < 0) continue;
+      if (entry.typeStatus === 'unknown' && !knownType(String(entry.id))) continue;
       filmMap.set(key, entry);
       if (entry.completed) finishedFilms++; else unfinishedFilms++;
     }
@@ -55,10 +57,16 @@
     // A provider may label a verified series as /film/<id>. Prefer its
     // known Kinopoisk series type without inventing watched episodes.
     const knownSeriesTypes = new Set(seriesMap.keys());
+    for (const [id, entry] of Object.entries(valid(mediaTypes) ? mediaTypes : {})) {
+      if (/^[1-9]\d{0,12}$/.test(id) && entry?.type === 'series') knownSeriesTypes.add('series:' + id);
+    }
     for (const [key, entry] of Object.entries(valid(watchTime) ? watchTime : {})) {
-      if (/^series:[1-9]\d{0,12}$/.test(key) && num(entry?.seconds) > 0) {
-        knownSeriesTypes.add(key);
-        seriesMap.set(key, true);
+      const unknown = /^unknown:([1-9]\d{0,12})$/.exec(key);
+      const seriesKey = /^series:[1-9]\d{0,12}$/.test(key) ? key :
+        unknown && knownType(unknown[1]) === 'series' ? 'series:' + unknown[1] : null;
+      if (seriesKey && num(entry?.seconds) > 0) {
+        knownSeriesTypes.add(seriesKey);
+        seriesMap.set(seriesKey, true);
       }
     }
     // Trusted typed history is evidence of type, not completed episodes.
@@ -127,10 +135,18 @@
     const localFilmCount=[...localFinishedKeys].filter(key=>filmMap.has(key)).length;
     const filmOverlap=[...kpWatchedFilms]
       .filter(key=>localFinishedKeys.has(key)&&filmMap.has(key)).length;
-    let filmSeconds = 0, seriesSeconds = 0, reclassifiedSeconds = 0;
+    let filmSeconds = 0, seriesSeconds = 0, reclassifiedSeconds = 0, unknownSeconds = 0;
     for (const [key, entry] of Object.entries(valid(watchTime) ? watchTime : {})) {
-      if (!identity(key)) continue;
+      const unknown = /^unknown:([1-9]\d{0,12})$/.exec(key);
+      if (!identity(key) && !unknown) continue;
       const seconds = Math.min(num(entry?.seconds), 1e10);
+      if (unknown) {
+        const id=unknown[1];
+        if (knownSeriesTypes.has('series:'+id) || seriesMap.has('series:'+id)) seriesSeconds += seconds;
+        else if (knownType(id)==='film') filmSeconds += seconds;
+        else unknownSeconds += seconds;
+        continue;
+      }
       if (key.startsWith('series:') ||
           (key.startsWith('film:') &&
             (seriesMap.has('series:' + key.slice(5)) ||
@@ -215,8 +231,8 @@
       // A provider-level Watched mark is distinct from local episode completion.
       completedSeries: kpSeriesCount,
       kpFilmCount, kpSeriesCount, localFilmCount, localSeriesCount, filmOverlap,
-      filmSeconds, seriesSeconds, reclassifiedSeconds,
-      totalSeconds: filmSeconds + seriesSeconds,
+      filmSeconds, seriesSeconds, reclassifiedSeconds, unknownSeconds,
+      totalSeconds: filmSeconds + seriesSeconds + unknownSeconds,
       ratingsCount: rated.length,
       meanRating: rated.length ? rated.reduce((a,b)=>a+b,0)/rated.length : null,
       buckets, genreRows, taggedTitles,

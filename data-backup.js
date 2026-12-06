@@ -20,7 +20,7 @@
     'kinoSeriesEpisodeProgressV1', 'kinoStatsLibraryV1',
     'kinoStatsWatchTimeV1', 'kinoStatsGenresV1', 'kinoStatsRatingsV1',
     'kinoStatsProfileId', 'kinoStatsProfileImportV1', 'kinoStatsWatchedV1',
-    'kinoWatchlistProfilesV1', 'kinoPlaybackCoverageV1'
+    'kinoWatchlistProfilesV1', 'kinoPlaybackCoverageV1', 'kinoMediaTypesV1'
   ];
   const OBJECT_KEYS = new Set(STORAGE_KEYS.filter(key =>
     key !== 'kinoHelperDisplayMode' && key !== 'kinoStatsProfileId'));
@@ -148,6 +148,21 @@
 
   function mergeStorageValue(key, existing, imported) {
     if (key === 'kinoPlaybackCoverageV1') return mergeCoverage(existing, imported);
+    if (key === 'kinoMediaTypesV1') {
+      return mergeMap(existing,imported,(id,v)=>/^[1-9]\d{0,12}$/.test(id) &&
+        object(v) && ['film','series','unknown'].includes(v.type),(a,b)=>{
+          const latest=newest(a,b);
+          const playerSeries=Boolean(a.playerSeries||b.playerSeries);
+          const routeSeries=Boolean(a.routeSeries||b.routeSeries);
+          const catalogType=[a,b].filter(x=>['film','series'].includes(x.catalogType))
+            .sort((x,y)=>timestamp(y.updatedAt)-timestamp(x.updatedAt))[0]?.catalogType || null;
+          return {...latest,playerSeries,routeSeries,catalogType,
+            type:playerSeries?'series':catalogType||(routeSeries?'series':'unknown'),
+            source:playerSeries?'player':catalogType?'catalog':routeSeries?'route':'unknown',
+            conflict:Boolean((playerSeries||routeSeries)&&catalogType==='film'),
+            checkedAt:Math.max(timestamp(a.checkedAt),timestamp(b.checkedAt))};
+        });
+    }
     if (key === 'kinoStatsRatingsV1') return mergeRatings(existing, imported);
     if (key === 'kinoStatsWatchedV1') return mergeWatched(existing, imported);
     if (key === 'kinoWatchlistProfilesV1') {
@@ -166,7 +181,7 @@
     const validator = key === 'kinoSeriesEpisodeProgressV1' ||
       key === 'kinoStatsLibraryV1'
       ? (id, entry) => (FILM.test(id) || EPISODE.test(id)) && object(entry)
-      : (id, entry) => FILM.test(id) && object(entry);
+      : (id, entry) => (FILM.test(id) || (key === 'kinoStatsWatchTimeV1' && /^unknown:[1-9]\d{0,12}$/.test(id))) && object(entry);
     return mergeMap(existing, imported, validator, (a, b) => {
       if (key === 'kinoStatsLibraryV1') {
         return { ...newest(a, b), completed: Boolean(a.completed || b.completed) };
