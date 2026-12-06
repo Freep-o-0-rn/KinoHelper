@@ -1905,7 +1905,7 @@ async function acknowledgeResume(sender, position) {
   return { ok: true };
 }
 
-async function saveResumeProgress(payload, sender, { provisional = false } = {}) {
+async function saveResumeProgress(payload, sender, { provisional = false, expectedId = null } = {}) {
   const item = validatePlaybackEvent(payload);
   if (!item || !resumeSourceIsTrusted(sender)) {
     return { ok: false, skipped: 'invalid source or progress' };
@@ -1923,6 +1923,7 @@ async function saveResumeProgress(payload, sender, { provisional = false } = {})
   if (seriesPending && Date.now() - seriesPending.createdAt < SERIES_PENDING_TTL_MS)
     return {ok:false,skipped:'series restoration active'};
   const film = await resumeIdentifyFilm(sender.tab.id);
+  if (expectedId !== null && film?.id !== String(expectedId)) return {ok:false,skipped:'media changed'};
   if (!film) return { ok: false, skipped: 'movie identification unavailable' };
   const pending = (await chrome.storage.session.get(pendingResumeKey(sender.tab.id)))
     [pendingResumeKey(sender.tab.id)];
@@ -2098,29 +2099,55 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.action !== 'kinoPlaybackProgress') return false;
   (async () => {
-    const seriesResult = await recordSeriesPlaybackSample(message.payload, sender);
+    const payload = message.payload;
+    if (!validatePlaybackEvent(payload) || !resumeSourceIsTrusted(sender) ||
+        !await chrome.permissions.contains({origins:[RESUME_PLAYER_ORIGIN]}))
+      return {ok:false,skipped:'invalid sample'};
+    const seriesResult = await recordSeriesPlaybackSample(payload, sender);
     if (seriesResult) return seriesResult;
-    if (message.payload?.seriesSelector === true)
+    if (payload?.seriesSelector === true)
       return {ok:false, skipped:'unverified series identity'};
-    if (!validatePlaybackEvent(message.payload) || !resumeSourceIsTrusted(sender)) return {ok:false,skipped:'invalid sample'};
     const candidate = await resumeIdentifyFilm(sender.tab.id);
-    const kind = candidate ? (await MediaClassifier.get(candidate.id))?.type : null;
-    const provisional = Boolean(candidate && kind !== 'film');
-    if (candidate && provisional) void MediaClassifier.check(candidate.id,'film');
-    const result = await saveResumeProgress(message.payload, sender, {provisional});
-    if (result?.ok) {
-        if (!provisional) await statsRememberCompletion(result.key, result.completed)
-          .catch(error => console.warn('[KinoHelper stats] Film catalog:', error));
-        if (!provisional && result.newlyCompleted &&
-            typeof self !== 'undefined' &&
+    if (!candidate) {
+      // A film/series URL may conflict with verified catalog data. Keep time
+      // if the exact ID on a trusted provider is still independently known.
+      const tab = await chrome.tabs.get(sender.tab.id);
+      const direct = parseMedia(tab?.url);
+      const session = await getSession(sender.tab.id);
+      const origin = resumeOrigin(tab?.url);
+      const knownProvider = [resumeOrigin(WATCH_BASE),resumeOrigin(FALLBACK_WATCH_BASE),
+        'https://brogiro.cfd','https://brogiro.top','https://brogiro.lol'].includes(origin);
+      const matchingSession = session?.currentUrl===tab?.url &&
+        session.recognizedOrigins?.includes(origin) && String(session.id)===direct?.id;
+      if (!direct || (!knownProvider && !matchingSession) ||
+          (session?.currentUrl===tab?.url && String(session.id)!==direct.id))
+        return {ok:false,skipped:'unverified media identity'};
+      const known = await MediaClassifier.get(direct.id);
+      if (!known?.catalogType || known.conflict) void MediaClassifier.check(direct.id,direct.type);
+      const kind = known?.type==='film' || known?.type==='series' ? known.type : 'unknown';
+      await statsRecordVerifiedTime(kind+':'+direct.id,payload,{allowFilmCorrection:kind==='film'});
+      return {ok:true,key:kind+':'+direct.id,statsOnly:true};
+    }
+    const known = await MediaClassifier.get(candidate.id);
+    const kind = known?.type;
+    const provisional = kind !== 'film';
+    if (provisional || known?.conflict) void MediaClassifier.check(candidate.id,'film');
+    // Time is independent of checkpoint writes (including resume pending or
+    // a classification change while saving). Both use the same verified ID.
+    const timeKey = (kind==='series'?'series':provisional?'unknown':'film')+':'+candidate.id;
+    await statsRecordVerifiedTime(timeKey,payload,{allowFilmCorrection:kind==='film'})
+      .catch(error=>console.warn('[KinoHelper stats] Playback time:',error));
+    if (kind==='series') return {ok:true,key:timeKey,statsOnly:true};
+    const result = await saveResumeProgress(payload,sender,{provisional,expectedId:candidate.id});
+    if (result?.ok && !provisional) {
+        await statsRememberCompletion(result.key,result.completed)
+          .catch(error=>console.warn('[KinoHelper stats] Film catalog:',error));
+        if (result.newlyCompleted && typeof self!=='undefined' &&
             self.KinoWatchlistAutoComplete?.onFilmCompleted) {
           await self.KinoWatchlistAutoComplete.onFilmCompleted(result.key)
-            .catch(error => console.warn('[KinoHelper] Auto watchlist transfer:',error));
+            .catch(error=>console.warn('[KinoHelper] Auto watchlist transfer:',error));
         }
-        const timeKey = provisional ? 'unknown:' + candidate.id : result.key;
-        await statsRecordVerifiedTime(timeKey, message.payload)
-          .catch(error => console.warn('[KinoHelper stats] Film time:', error));
-      }
+    }
     return result;
   })().then(sendResponse)
     .catch(error => sendResponse({ ok: false, error: error.message }));
@@ -2624,7 +2651,7 @@ const STATS_TIME_KEY = 'kinoStatsWatchTimeV1';
 const STATS_COUNTER_PREFIX = 'kinoStatsCounterV1:';
 let statsTimeQueue = Promise.resolve();
 
-function statsRecordVerifiedTime(mediaKey, payload) {
+function statsRecordVerifiedTime(mediaKey, payload, {allowFilmCorrection=false}={}) {
   const task = async () => {
     if (!/^(?:film|series|unknown):[1-9]\d{0,12}$/.test(mediaKey)) return;
     const token = String(payload?.statsTrackingId || '');
@@ -2641,7 +2668,9 @@ function statsRecordVerifiedTime(mediaKey, payload) {
         !(mediaKey.startsWith('series:') &&
           counter.mediaKey === 'film:' + mediaKey.slice(7)) &&
         !((mediaKey.startsWith('film:') || mediaKey.startsWith('series:')) &&
-          counter.mediaKey === 'unknown:' + mediaKey.split(':')[1])) return;
+          counter.mediaKey === 'unknown:' + mediaKey.split(':')[1]) &&
+        !(allowFilmCorrection && mediaKey.startsWith('film:') &&
+          counter.mediaKey === 'series:' + mediaKey.slice(5))) return;
     const before = counter && Number.isFinite(counter.total) ? counter.total : 0;
     if (total <= before) return;
     // Cap unexpectedly large gaps rather than inventing hours on resume,
