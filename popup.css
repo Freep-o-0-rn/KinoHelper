@@ -2113,6 +2113,9 @@ button.btn-convert:active:not(:disabled) {
   display:flex;align-items:center;flex-wrap:wrap;gap:4px;
   color:#efe7e9;font-size:10px;
 }
+.discovery-media-type{
+  flex-basis:100%;font-weight:600;color:#ffcf92;
+}
 .discovery-meta #discoveryGenres.with-dot::before{
   content:"·";margin-right:5px;color:#ffcf92;
 }

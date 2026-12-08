@@ -28,7 +28,7 @@ function setup(options={}){
   contains(){return false}
  }
  for(const id of ['kinoDiscovery','discoveryTitle','discoveryKind',
-  'discoveryYear','discoveryGenres','discoveryDescription','discoveryRating',
+  'discoveryMediaType','discoveryYear','discoveryGenres','discoveryDescription','discoveryRating',
   'discoveryPoster','discoveryBackdrop','discoveryPosterEmpty',
   'discoveryCounter','discoveryDots','discoveryOpen','discoveryHide',
   'discoveryPrevious','discoveryNext'])
@@ -157,6 +157,8 @@ test('cached official catalog is ranked by rated genre without random movies',as
  assert.equal(x.nodes.kinoDiscovery.hidden,false);
  assert.equal(x.nodes.discoveryTitle.textContent,'Персональный триллер');
  assert.equal(x.nodes.discoveryKind.textContent,'✦ Для вас');
+ assert.equal(x.nodes.discoveryMediaType.textContent,'Фильм');
+ assert.equal(x.nodes.discoveryMediaType.hidden,false);
  assert.equal(x.nodes.discoveryCounter.textContent,'1 / 4');
  assert.equal(x.fetches,0);
 });
@@ -165,14 +167,19 @@ test('user can browse manually, and verified new movie has a distinct label',asy
  x.nodes.discoveryNext.events.click();
  assert.equal(x.nodes.discoveryTitle.textContent,'Популярная комедия');
  assert.equal(x.nodes.discoveryKind.textContent,'✦ Популярное');
+ assert.equal(x.nodes.discoveryMediaType.textContent,'Фильм');
  assert.equal(x.nodes.discoveryCounter.textContent,'2 / 4');
  x.nodes.discoveryNext.events.click();
  x.nodes.discoveryNext.events.click();
  assert.equal(x.nodes.discoveryTitle.textContent,'Подтверждённая премьера');
  assert.equal(x.nodes.discoveryKind.textContent,'✦ Новинки');
+ assert.equal(x.nodes.discoveryMediaType.textContent,'Фильм');
  assert.equal(x.nodes.discoveryCounter.textContent,'4 / 4');
  x.nodes.discoveryPrevious.events.click();
  assert.equal(x.nodes.discoveryTitle.textContent,'Популярный сериал');
+ assert.equal(x.nodes.discoveryMediaType.textContent,'Сериал');
+ x.nodes.discoveryNext.events.click();
+ assert.equal(x.nodes.discoveryMediaType.textContent,'Фильм');
 });
 test('autoplay advances at five seconds and pauses on hover',async()=>{
  const x=setup();await x.settle();
@@ -204,6 +211,7 @@ test('failed source fetches are throttled across separate popup launches',async(
  const second=setup({data:first.data});await second.settle();
  assert.equal(second.urls.length,0);
  assert.equal(second.nodes.discoveryCounter.textContent,'0 / 0');
+ assert.equal(second.nodes.discoveryMediaType.hidden,true);
 });
 
 test('actual film/series catalog parses and survives reopening without re-fetch',async()=>{
@@ -672,4 +680,11 @@ test('hiding one personalized title keeps ten slides and appends a catalog-based
   oldFeed.items.slice(1).map(x=>x.id));
  assert.equal(next.items.some(x=>x.id===oldFeed.items[0].id),false);
  assert.equal(h.nodes.discoveryTitle.textContent,oldFeed.items[1].title);
+});
+
+test('media type is placed between the title and genres in both interfaces',()=>{
+ for(const file of ['popup.html','sidepanel.html']){
+  const html=fs.readFileSync(path.join(__dirname,'..',file),'utf8');
+  assert.match(html,/id="discoveryTitle"[^>]*>[^<]*<\/strong>\s*<div class="discovery-meta">\s*<span class="discovery-media-type" id="discoveryMediaType" hidden><\/span>\s*<span id="discoveryYear" hidden><\/span>\s*<span id="discoveryGenres"/);
+ }
 });

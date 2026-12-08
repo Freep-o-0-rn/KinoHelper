@@ -18,6 +18,7 @@
   const $=id=>document.getElementById(id);
   const title=$('discoveryTitle'),kind=$('discoveryKind');
   const year=$('discoveryYear'),genre=$('discoveryGenres');
+  const mediaType=$('discoveryMediaType');
   const description=$('discoveryDescription'),rating=$('discoveryRating');
   const poster=$('discoveryPoster'),backdrop=$('discoveryBackdrop');
   const empty=$('discoveryPosterEmpty'),counter=$('discoveryCounter');
@@ -355,6 +356,8 @@
     items=[];index=0;
     title.textContent='Подборка временно недоступна';
     kind.textContent='Что посмотреть';
+    mediaType.textContent='';
+    mediaType.hidden=true;
     counter.textContent='0 / 0';
     description.textContent=message;
     description.hidden=false;
@@ -421,6 +424,8 @@
     if(hideButton)hideButton.hidden=false;
     const item=items[index],id=core.keyOf(item),cached=detailsCache.get(id);
     title.textContent=item.title;
+    mediaType.textContent=item.type==='film'?'Фильм':item.type==='series'?'Сериал':'';
+    mediaType.hidden=!mediaType.textContent;
     kind.textContent=item.kind==='new'?'✦ Новинки':
       item.kind==='for-you'?'✦ Для вас':'✦ Популярное';
     kind.classList.toggle('is-new',item.kind==='new');
