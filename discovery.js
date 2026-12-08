@@ -4,10 +4,14 @@
   'use strict';
   const core=window.KinoDiscoveryCore;
   const box=document.getElementById('kinoDiscovery');
-  if(!core||!box)return;
+  const host=window.KinoDiscoveryHost;
+  const headless=Boolean(host);
+  const passive=!headless&&Boolean(chrome.storage?.onChanged?.addListener);
+  const storage=headless?host.storage:chrome.storage;
+  if(!core||(!box&&!headless))return;
   const CACHE='kinoDiscoveryCatalogV1',FACT_CACHE='kinoDiscoveryFactsV1',
     POSTER_CACHE='kinoDiscoveryPostersV2',FEED_CACHE='kinoDiscoveryFeedV1',
-    HIDDEN_CACHE='kinoDiscoveryHiddenV1';
+    HIDDEN_CACHE='kinoDiscoveryHiddenV1',STATUS_CACHE='kinoDiscoveryStatusV1';
   // One 90-minute refresh cycle for the catalog and the ranked selection.
   const TTL=90*60*1000,STALE_TTL=14*24*60*60*1000;
   // A new selection revision requires candidate-genre verification before
@@ -33,7 +37,9 @@
   const metadataPending=new Map(),metadataFailures=new Map();
   const posterJobs=[];
   let activePosterJobs=0;
-  const limitPosterJobs=4;
+  const limitPosterJobs=4,LOOKAHEAD=5,POSTER_BUDGET=4000000;
+  const jobPromises=new Map(),factJobs=[];
+  let activeFactJobs=0,wantedKeys=new Set();
   let persistedFacts={},persistedPosters={};
   const factsPending=new Map();
 
@@ -151,15 +157,29 @@
     }
     return '';
   }
-  async function filmFacts(item){
+  // Bound actual HTML requests across catalog enrichment and slide preloading.
+  function pumpFacts(){
+    while(activeFactJobs<4&&factJobs.length){
+      const job=factJobs.shift();activeFactJobs++;
+      Promise.resolve().then(job.run).then(job.resolve,job.reject).finally(()=>{activeFactJobs--;pumpFacts();});
+    }
+  }
+  function queueFacts(run,priority){
+    return new Promise((resolve,reject)=>{
+      const job={run,resolve,reject};
+      if(priority)factJobs.unshift(job);else factJobs.push(job);
+      pumpFacts();
+    });
+  }
+  async function filmFacts(item,priority=false){
     const id=core.keyOf(item);
     const existingFacts=detailsCache.get(id);
     if(existingFacts?.factsChecked&&
-       (existingFacts.factsSchema===2||Number(item.rating)>0||
-        Number(existingFacts.rating)>0))return existingFacts;
+       (existingFacts.factsSchema===2||((!headless||existingFacts.description)&&
+         (Number(item.rating)>0||Number(existingFacts.rating)>0))))return existingFacts;
     if((failedFacts.get(id)||0)>Date.now())throw Error('Повтор запроса позже');
     if(factsPending.has(id))return factsPending.get(id);
-    const task=(async()=>{
+    const task=queueFacts(async()=>{
       const url='https://www.kinopoisk.ru/'+item.type+'/'+item.id+'/';
       const response=await fetch(url,{credentials:'include',
         signal:AbortSignal.timeout(9500)});
@@ -235,9 +255,9 @@
         posterFallback:record.posterFallback||previous.posterFallback||''};
       detailsCache.set(id,merged);
       persistedFacts[id]={...merged,cachedAt:Date.now()};
-      try{await chrome.storage.local.set({[FACT_CACHE]:persistedFacts});}catch{}
+      try{await storage.local.set({[FACT_CACHE]:persistedFacts});}catch{}
       return merged;
-    })().catch(error=>{
+    },priority).catch(error=>{
       failedFacts.set(id,Date.now()+RETRY_TTL);
       throw error;
     }).finally(()=>factsPending.delete(id));
@@ -292,12 +312,12 @@
     return value&&typeof value==='object'&&!Array.isArray(value)?value:{};
   }
   async function preferences(){
-    const raw=await chrome.storage.local.get([
+    const raw=await storage.local.get([
       'kinoStatsRatingsV1','kinoStatsWatchedV1','kinoStatsGenresV1'
     ]);
     let accountId='';
     try{
-      const current=await window.KinoStatsAccount?.detect();
+      const current=headless?await host.account():await window.KinoStatsAccount?.detect();
       if(current?.status==='logged-in'&&/^[1-9]\d{0,12}$/.test(current.id))
         accountId=current.id;
     }catch{}
@@ -350,10 +370,11 @@
         activeCatalog?.personalizationSchema===PERSONALIZATION_SCHEMA
           ?PERSONALIZATION_SCHEMA:0
     }};
-    await chrome.storage.local.set({[FEED_CACHE]:feedsByScope});
+    await storage.local.set({[FEED_CACHE]:feedsByScope});
   }
   function showEmpty(message){
     items=[];index=0;
+    if(headless){void storage.session.set({[STATUS_CACHE]:{scope:activeScope,message}}).catch(()=>{});return;}
     title.textContent='Подборка временно недоступна';
     kind.textContent='Что посмотреть';
     mediaType.textContent='';
@@ -370,19 +391,29 @@
     return selectedCandidates(catalog,context).filter(movie=>
       isVisible(movie)&&!used.has(core.keyOf(movie)));
   }
-  async function hideCurrent(){
+  async function hideCurrent(requestedKey){
+    if(passive){
+      const key=core.keyOf(items[index]);
+      if(!key||hideButton.disabled)return;
+      hideButton.disabled=true;
+      try{await command('hide',{key,scope:activeScope});await syncView();}
+      catch(error){console.warn('[KinoHelper] Hide:',error);}
+      finally{hideButton.disabled=false;}
+      return;
+    }
+    if(requestedKey){const found=items.findIndex(x=>core.keyOf(x)===requestedKey);if(found<0)return;index=found;}
     const original=items[index],key=core.keyOf(original);
     if(!key||!activeCatalog)return;
     if(hideButton)hideButton.disabled=true;
     try{
       // Merge first, so a second open popup or sidepanel does not have its
       // hidden choices overwritten by this one.
-      const raw=(await chrome.storage.local.get(HIDDEN_CACHE))[HIDDEN_CACHE];
+      const raw=(await storage.local.get(HIDDEN_CACHE))[HIDDEN_CACHE];
       const all={...safeObject(raw)};
       const scope={...safeObject(all[activeScope]),[key]:true};
       all[activeScope]=scope;
       hiddenEntries=scope;
-      await chrome.storage.local.set({[HIDDEN_CACHE]:all});
+      await storage.local.set({[HIDDEN_CACHE]:all});
       const kept=items.filter(movie=>core.keyOf(movie)!==key&&isVisible(movie));
       const context=loadContext||await preferences();
       const next=replacementCandidates(activeCatalog,context,kept)[0];
@@ -419,8 +450,9 @@
       dots.appendChild(dot);
     });
   }
-  function show(){
+  function show(requestPriority=true){
     if(!items.length)return;
+    if(headless){if(requestPriority)preloadList(items,index);return;}
     if(hideButton)hideButton.hidden=false;
     const item=items[index],id=core.keyOf(item),cached=detailsCache.get(id);
     title.textContent=item.title;
@@ -446,19 +478,24 @@
     counter.textContent=(index+1)+' / '+items.length;
     const src=imageCache.get(id);
     poster.hidden=!src;backdrop.hidden=!src;empty.hidden=Boolean(src);
-    if(src){poster.src=src;backdrop.src=src;}
+    if(src){if(poster.src!==src)poster.src=src;if(backdrop.src!==src)backdrop.src=src;}
     link.href='https://www.kinopoisk.ru/'+item.type+'/'+item.id+'/';
     link.setAttribute('aria-label','Открыть «'+item.title+'» на Кинопоиске');
-    drawDots();
-    void enrich(item);
-    preparePoster(item);
-    if(items.length>1)preparePoster(items[(index+1)%items.length]);
+    if(requestPriority){
+      drawDots();
+      if(passive)void command('priority',{key:id,scope:activeScope}).then(reply=>{
+        for(const [key,src] of Object.entries(reply.value||{}))acceptImage(key,src);
+      }).catch(()=>{});
+      else {void enrich(item);preloadList(items,index);}
+    }
   }
   function go(i){
     if(!items.length)return;
     index=(i+items.length)%items.length;
     nextAt=Date.now()+INTERVAL;
     show();
+    if(!headless&&!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+      link.animate?.([{opacity:.55},{opacity:1}],{duration:180,easing:'ease-out'});
   }
   function display(list,options={}){
     if(!list.length)return;
@@ -468,55 +505,85 @@
     index=Number.isInteger(options.index)
       ?Math.max(0,Math.min(items.length-1,options.index))
       :current>=0?current:0;
-    box.hidden=false;
+    if(headless){
+      wantedKeys=new Set(items.map(core.keyOf));
+      for(const key of imageCache.keys())if(!wantedKeys.has(key))imageCache.delete(key);
+      for(let i=posterJobs.length-1;i>=0;i--)if(!wantedKeys.has(posterJobs[i].id)){
+        const [job]=posterJobs.splice(i,1);inFlight.delete(job.id);jobPromises.delete(job.id);job.resolve();
+      }
+    }else box.hidden=false;
     show();
-    // Download the visible slide first, then fill remaining posters in the
-    // background. The queue deduplicates movie IDs across rapid navigation.
-    for(const movie of items)preparePoster(movie);
   }
-  function preparePoster(item,priority=false){
-    if(!item)return;
-    const id=core.keyOf(item);
-    if(!id||imageCache.has(id)||inFlight.has(id)||
-       (failedPosters.get(id)||0)>Date.now())return;
-    inFlight.add(id);
-    // The newly appended title is a high priority preload; it does not
-    // jump to the visible position, and remains the final carousel slide.
-    if(priority)posterJobs.unshift({item,id});
-    else posterJobs.push({item,id});
+  // One queue: current + five successors, then the rest; wrap at the end.
+  function preloadList(list,at=0,frontOnly=false){
+    const ordered=list.map((_,i)=>list[(at+i)%list.length]);
+    const rank=new Map(ordered.map((m,i)=>[core.keyOf(m),i]));
+    const selected=frontOnly?ordered.slice(0,LOOKAHEAD+1):ordered;
+    if(headless)for(const m of selected)wantedKeys.add(core.keyOf(m));
+    const promises=selected.map(m=>preparePoster(m,false,true));
+    posterJobs.sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity));
     pumpPosterJobs();
+    return Promise.all(promises.slice(0,LOOKAHEAD+1));
+  }
+  function preparePoster(item,priority=false,defer=false){
+    if(!item)return Promise.resolve();
+    const id=core.keyOf(item);
+    if(!id)return Promise.resolve();
+    if(jobPromises.has(id))return jobPromises.get(id);
+    const fact=detailsCache.get(id),now=Date.now();
+    const hasImage=imageCache.has(id)||(failedPosters.get(id)||0)>now;
+    const hasFacts=(fact?.factsChecked&&(fact.factsSchema===2||fact.description))||(failedFacts.get(id)||0)>now;
+    const hasMetadata=fact?.metadataChecked||(metadataFailures.get(id)||0)>now;
+    if(hasImage&&(!headless||(hasFacts&&hasMetadata)))return Promise.resolve();
+    inFlight.add(id);
+    let resolve;
+    const task=new Promise(r=>resolve=r);
+    jobPromises.set(id,task);
+    if(priority)posterJobs.unshift({item,id,resolve});
+    else posterJobs.push({item,id,resolve});
+    if(!defer)pumpPosterJobs();
+    return task;
   }
   function pumpPosterJobs(){
     while(activePosterJobs<limitPosterJobs&&posterJobs.length){
-      const {item,id}=posterJobs.shift();
+      const {item,id,resolve}=posterJobs.shift();
       activePosterJobs++;
-      Promise.resolve().then(()=>loadPoster(item)).catch(error=>{
+      const picture=Promise.resolve().then(()=>{
+        if(!imageCache.has(id)&&(failedPosters.get(id)||0)<=Date.now())return loadPoster(item);
+      }).catch(error=>{
         failedPosters.set(id,Date.now()+2*60*1000);
         console.warn('[KinoHelper] Постер '+id+': '+String(error?.message||error));
-      }).finally(()=>{
-        inFlight.delete(id);
-        activePosterJobs--;
-        pumpPosterJobs();
+      });
+      const details=headless?Promise.resolve().then(()=>enrich(item)):Promise.resolve();
+      Promise.allSettled([picture,details]).finally(()=>{
+        inFlight.delete(id);jobPromises.delete(id);activePosterJobs--;resolve();pumpPosterJobs();
       });
     }
   }
   async function rememberPoster(id,url){
+    if(headless&&!wantedKeys.has(id))return;
     imageCache.set(id,url);
+    let cached=false;
     if(items[index]&&core.keyOf(items[index])===id)showImage(url);
     // A remote URL is tiny and uses Chrome's HTTP cache; decoded image data
     // must remain bounded and stay outside the export/backup.
     const data=typeof url==='string'&&url.startsWith('data:');
-    if(chrome.storage.session&&(!data||url.length<=600000)){
+    if(storage.session&&(!data||url.length<=600000)){
       // Only shape-verified covers can enter the new V2 poster cache.
       persistedPosters[id]=data
         ?{dataUrl:url,cachedAt:Date.now(),verifiedPortrait:true}
         :{posterUrl:core.poster(url),cachedAt:Date.now(),verifiedPortrait:true};
-      persistedPosters=Object.fromEntries(
-        Object.entries(persistedPosters)
-          .sort((a,b)=>b[1].cachedAt-a[1].cachedAt).slice(0,10));
-      try{await chrome.storage.session.set({[POSTER_CACHE]:persistedPosters});}
-      catch{/* Poster remains visible in the current window. */}
+      let bytes=0;
+      persistedPosters=Object.fromEntries(Object.entries(persistedPosters)
+        .sort((a,b)=>b[1].cachedAt-a[1].cachedAt).filter(([,entry])=>{
+          const size=JSON.stringify(entry).length+64;
+          if(bytes+size>POSTER_BUDGET)return false;
+          bytes+=size;return true;
+        }).slice(0,20));
+      try{await storage.session.set({[POSTER_CACHE]:persistedPosters});cached=Boolean(persistedPosters[id]);}
+      catch{delete persistedPosters[id];}
     }
+    if(headless&&!cached)host.publishImage(id,url);
   }
   async function loadPoster(item){
     const id=core.keyOf(item),errors=[],attempted=new Set();
@@ -646,8 +713,8 @@
         metadataChecked:true};
       detailsCache.set(id,record);
       persistedFacts[id]={...record,cachedAt:Date.now()};
-      try{await chrome.storage.local.set({[FACT_CACHE]:persistedFacts});}catch{}
-      if(items[index]&&core.keyOf(items[index])===id) {
+      try{await storage.local.set({[FACT_CACHE]:persistedFacts});}catch{}
+      if(!headless&&items[index]&&core.keyOf(items[index])===id) {
         const n=Number(record.rating||item.rating);
         rating.textContent=Number.isFinite(n)&&n>0
           ?'★ КП '+n.toFixed(1).replace('.',','):'';
@@ -663,6 +730,7 @@
     return work;
   }
   function showImage(url){
+    if(headless)return;
     poster.src=url;backdrop.src=url;
     poster.hidden=false;backdrop.hidden=false;empty.hidden=true;
   }
@@ -670,8 +738,8 @@
     // Metadata and HTML can load in parallel; either can supply the КП score.
     const verified=ensureMetadata(item);
     try{
-      const record=await filmFacts(item);
-      if(core.keyOf(items[index])===core.keyOf(item)){
+      const record=await filmFacts(item,true);
+      if(!headless&&core.keyOf(items[index])===core.keyOf(item)){
         if(record.posterUrl&&!imageCache.has(core.keyOf(item))&&
           !inFlight.has(core.keyOf(item)))preparePoster({...item,
             posterUrl:record.posterUrl,posterFallback:record.posterFallback});
@@ -755,6 +823,11 @@
       personalSlides:chosen.filter(x=>x.kind==='for-you').length
     });
     if(chosen.length){
+      if(headless&&items.length){
+        let timeout;
+        await Promise.race([preloadList(chosen,0,true),new Promise(r=>{timeout=setTimeout(r,12000);})]);
+        clearTimeout(timeout);
+      }
       await persistFeed(chosen,at);
       display(chosen);
     }else unavailable('Не удалось подобрать фильмы и сериалы из доступных каталогов.');
@@ -775,9 +848,9 @@
     const patched={...catalog,popular:popularEnriched,
       new:(catalog.new||[]).map(x=>replacement.get(core.keyOf(x))||x),
       enrichedAt:Date.now(),personalizationSchema:PERSONALIZATION_SCHEMA};
-    const latest=(await chrome.storage.local.get(CACHE))[CACHE];
+    const latest=(await storage.local.get(CACHE))[CACHE];
     if(latest?.savedAt!==catalog.savedAt)return;
-    await chrome.storage.local.set({[CACHE]:patched});
+    await storage.local.set({[CACHE]:patched});
     activeCatalog=patched;
     // Save one completed selection for the remaining portion of the
     // original cycle, without pushing its expiration 90 minutes forward.
@@ -785,14 +858,14 @@
       await showFrom(patched,context,feedAt||Number(catalog.savedAt)||Date.now());
   }
   async function start(){
-    box.hidden=false;
-    if(!items.length)title.textContent='Подбираем фильмы и сериалы…';
-    const raw=await chrome.storage.local.get([
+    if(!headless)box.hidden=false;
+    if(!headless&&!items.length)title.textContent='Подбираем фильмы и сериалы…';
+    const raw=await storage.local.get([
       CACHE,FACT_CACHE,FEED_CACHE,HIDDEN_CACHE
     ]);
-    if(chrome.storage.session){
+    if(storage.session){
       try{
-        const saved=(await chrome.storage.session.get(POSTER_CACHE))[POSTER_CACHE];
+        const saved=(await storage.session.get(POSTER_CACHE))[POSTER_CACHE];
         if(saved&&typeof saved==='object'&&!Array.isArray(saved)){
           for(const [id,item] of Object.entries(saved)){
             if(!new RegExp('^(?:film|series):[1-9][0-9]{0,12}$').test(id)||
@@ -811,7 +884,7 @@
       }catch{}
     }
     const stored=raw[CACHE],cached=stored&&typeof stored==='object'?stored:null;
-    persistedFacts=safeObject(raw[FACT_CACHE]);
+    persistedFacts=headless?{...safeObject(raw[FACT_CACHE]),...persistedFacts}:safeObject(raw[FACT_CACHE]);
     for(const [key,record] of Object.entries(persistedFacts)){
       const at=Number(record?.cachedAt||0);
       if(at>0&&Date.now()-at<FACT_TTL&&record&&typeof record==='object'&&
@@ -822,9 +895,10 @@
             Boolean(record.releaseDate||record.description||
               (Array.isArray(record.genres)&&record.genres.length))
         });
-      }else delete persistedFacts[key];
+      }else{delete persistedFacts[key];detailsCache.delete(key);}
     }
     const context=await preferences();
+    if(headless&&activeScope!==context.scope){items=[];index=0;}
     activeScope=context.scope;
     loadContext=context;
     hiddenEntries={...safeObject(safeObject(raw[HIDDEN_CACHE])[activeScope])};
@@ -879,7 +953,7 @@
       return;
     }
     const attemptedAt=Date.now();
-    await chrome.storage.local.set({[CACHE]:{
+    await storage.local.set({[CACHE]:{
       ...(cached||{}),retryAt:attemptedAt+RETRY_TTL
     }});
     const names=['filmsPopular','seriesPopular','filmsNew','seriesNew'];
@@ -901,25 +975,117 @@
     const fresh={schema:2,sources,...combined,savedAt:attemptedAt,
       retrySources,retryAt:attemptedAt+(retrySources.length?RETRY_TTL:TTL),
       enrichedAt:0};
-    await chrome.storage.local.set({[CACHE]:fresh});
+    await storage.local.set({[CACHE]:fresh});
     // Show real source-ranked provisional films immediately. Verified
     // personalized labels replace them once official genres are available.
-    await showFrom(fresh,context,attemptedAt);
+    if(!headless||!items.length)await showFrom(fresh,context,attemptedAt);
     await enrichAndSave(fresh,context,attemptedAt);
+  }
+  // Both production views read the same persisted feed. Only the host fetches.
+  async function command(name,params={}){
+    const response=await chrome.runtime.sendMessage({action:'kinoDiscoveryCommand',name,...params});
+    if(!response?.ok)throw Error(response?.error||'Discovery unavailable');
+    return response;
+  }
+  let syncGeneration=0,viewTimer=null;
+  async function syncView(){
+    const generation=++syncGeneration;
+    const [raw,session]=await Promise.all([
+      storage.local.get([FEED_CACHE,FACT_CACHE,HIDDEN_CACHE]),
+      storage.session?.get([POSTER_CACHE,STATUS_CACHE]).catch(()=>({}))||{}]);
+    if(generation!==syncGeneration)return;
+    hiddenEntries=safeObject(raw[HIDDEN_CACHE]?.[activeScope]);
+    detailsCache.clear();
+    for(const [key,fact] of Object.entries(safeObject(raw[FACT_CACHE])))
+      if(Date.now()-Number(fact?.cachedAt||0)<FACT_TTL)detailsCache.set(key,fact);
+    for(const [key,value] of Object.entries(safeObject(session[POSTER_CACHE]))) {
+      if(value?.verifiedPortrait!==true||Date.now()-Number(value.cachedAt||0)>STALE_TTL)continue;
+      const src=core.poster(value.posterUrl)||(/^data:image\/(?:png|jpe?g|webp);base64,/i.test(value.dataUrl||'')?value.dataUrl:'');
+      if(src)imageCache.set(key,src);
+    }
+    const record=raw[FEED_CACHE]?.[activeScope];
+    const next=filterSelection(record?.items);
+    if(!next.length){const status=session[STATUS_CACHE];if(status?.scope===activeScope&&status.message)showEmpty(status.message);else if(record)showEmpty('Нет доступных рекомендаций.');return;}
+    const keys=new Set(next.map(core.keyOf));
+    for(const key of imageCache.keys())if(!keys.has(key))imageCache.delete(key);
+    const previous=core.keyOf(items[index]);
+    const changed=items.length!==next.length||items.some((m,i)=>core.keyOf(m)!==core.keyOf(next[i])||m.kind!==next[i].kind);
+    if(changed){
+      const found=next.findIndex(m=>core.keyOf(m)===previous);
+      display(next,{index:found>=0?found:index>=items.length-1||index>=next.length?0:index});
+    }else{items=next;show(false);}
+  }
+  function acceptImage(key,src){
+    if(!items.some(m=>core.keyOf(m)===key))return;
+    if(!core.poster(src)&&!/^data:image\/(?:png|jpe?g|webp);base64,/i.test(src||''))return;
+    imageCache.set(key,src);
+    if(core.keyOf(items[index])===key)show(false);
+  }
+  async function openView(){
+    try{
+      const reply=await command('open');
+      if(activeScope!==reply.scope){showEmpty('Подбираем фильмы и сериалы…');activeScope=reply.scope;}
+      await syncView();
+    }catch(error){console.warn('[KinoHelper] Discovery view:',error);}
+  }
+  if(headless){
+    let serial=Promise.resolve(),refreshingTask=null;
+    host.handle=(name,args={})=>{
+      if(name==='priority'){
+        if(args.scope===activeScope){
+          const i=items.findIndex(x=>core.keyOf(x)===args.key);
+          if(i>=0){
+            preloadList(items,i);
+            const images={};
+            for(let n=0;n<=LOOKAHEAD&&n<items.length;n++){
+              const key=core.keyOf(items[(i+n)%items.length]);
+              if(imageCache.has(key)&&!persistedPosters[key])images[key]=imageCache.get(key);
+            }
+            return Promise.resolve(images);
+          }
+        }
+        return Promise.resolve();
+      }
+      if(name==='retry'){
+        if(args.scope===activeScope){const movie=items.find(x=>core.keyOf(x)===args.key);if(movie){imageCache.delete(args.key);delete persistedPosters[args.key];failedPosters.delete(args.key);void storage.session.set({[POSTER_CACHE]:persistedPosters}).catch(()=>{});preparePoster(movie,true);}}
+        return Promise.resolve();
+      }
+      if(name==='refresh'&&refreshingTask)return refreshingTask;
+      const task=serial.then(()=>name==='hide'?(args.scope===activeScope?hideCurrent(args.key):null):start());
+      serial=task.catch(()=>{});
+      if(name==='refresh'){refreshingTask=task;task.finally(()=>{if(refreshingTask===task)refreshingTask=null;}).catch(()=>{});}
+      return task;
+    };
+    return;
+  }
+  if(passive){
+    storage.onChanged.addListener((changes,area)=>{
+      if(![FEED_CACHE,FACT_CACHE,HIDDEN_CACHE,POSTER_CACHE,STATUS_CACHE].some(k=>k in changes))return;
+      clearTimeout(viewTimer);viewTimer=setTimeout(()=>void syncView().catch(()=>{}),50);
+    });
+    chrome.runtime.onMessage.addListener((message,sender)=>{
+      if(message?.action==='kinoDiscoveryImageReady'&&sender.id===chrome.runtime.id&&
+        sender.url===chrome.runtime.getURL('stats-offscreen.html'))acceptImage(message.key,message.src);
+    });
   }
   // Cached remote URLs can expire between popup openings. If Chrome
   // cannot render one, clear only that picture and retry safe sources.
   poster.addEventListener('error',()=>{
     const item=items[index],id=core.keyOf(item);
     if(!id||!imageCache.has(id)||imageCache.get(id)!==poster.src)return;
+    if(passive){imageCache.delete(id);poster.hidden=true;backdrop.hidden=true;empty.hidden=false;
+      if((failedPosters.get(id)||0)<=Date.now()){
+        failedPosters.set(id,Date.now()+15000);void command('retry',{key:id,scope:activeScope}).catch(()=>{});
+      }
+      return;}
     imageCache.delete(id);
     delete persistedPosters[id];
     poster.hidden=true;
     backdrop.hidden=true;
     empty.hidden=false;
     failedPosters.delete(id);
-    if(chrome.storage.session)
-      void chrome.storage.session.set({[POSTER_CACHE]:persistedPosters}).catch(()=>{});
+    if(storage.session)
+      void storage.session.set({[POSTER_CACHE]:persistedPosters}).catch(()=>{});
     preparePoster(item);
   });
   hideButton?.addEventListener('click',()=>void hideCurrent());
@@ -937,10 +1103,15 @@
        document.body.classList.contains('settings-open')||
        document.body.classList.contains('stats-open')||
        window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)return;
-    if(Date.now()>=nextAt)go(index+1);
+    if(Date.now()>=nextAt){
+      const next=items[(index+1)%items.length];
+      if(passive&&!imageCache.has(core.keyOf(next))&&Date.now()<nextAt+5000)return;
+      go(index+1);
+    }
   },1000);
   // Read cached selection on opening, then refresh only after the same
   // 90-minute cycle expires. Keep an open sidepanel current as well.
+  if(passive){setInterval(()=>void openView(),60000);void openView();return;}
   let refreshing=false;
   setInterval(async()=>{
     const now=Date.now();
@@ -950,7 +1121,7 @@
     if(catalogAge<TTL&&feedAge<TTL)return;
     refreshing=true;
     try{
-      const previous=(await chrome.storage.local.get(CACHE))[CACHE];
+      const previous=(await storage.local.get(CACHE))[CACHE];
       if(now>=Number(previous?.retryAt||0))await start();
     }catch(error){
       console.warn('[KinoHelper] Discovery refresh:',String(error?.message||error));

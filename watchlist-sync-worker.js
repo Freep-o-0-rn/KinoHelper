@@ -25,7 +25,7 @@
  async function ensureOffscreen(){
    if(await chrome.offscreen.hasDocument())return;
    try{await chrome.offscreen.createDocument({url:'stats-offscreen.html',
-     reasons:['DOM_PARSER'],justification:'Read planned films from Kinopoisk profile HTML'});}
+     reasons:['DOM_PARSER','LOCAL_STORAGE'],justification:'Read planned films from Kinopoisk profile HTML'});}
    catch(err){if(!await chrome.offscreen.hasDocument())throw err;}
  }
  async function parse(html,page){

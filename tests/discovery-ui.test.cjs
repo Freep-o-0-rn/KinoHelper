@@ -34,7 +34,7 @@ function setup(options={}){
   'discoveryPrevious','discoveryNext'])
    nodes[id]=new Element(id);
  const doc={hidden:false,body:{classList:{contains(){return false}}},
-  getElementById:id=>nodes[id]||null,createElement:()=>new Element()};
+  getElementById:id=>options.headless?null:nodes[id]||null,createElement:()=>new Element()};
  const clock=class extends Date{static now(){return now}};
  const window={KinoDiscoveryCore:core,
   KinoStatsAccount:{async detect(){return {status:'logged-in',id:'7143359'}}},
@@ -67,10 +67,13 @@ function setup(options={}){
  session:{async get(keys){
   return Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(k=>[k,sessionData[k]]));
  },async set(values){Object.assign(sessionData,values);}}},
- runtime:{async sendMessage(request){
+ runtime:{id:'test-extension',getURL:p=>'chrome-extension://test-extension/'+p,onMessage:{addListener(fn){handlers.runtime=fn}},async sendMessage(request){
    messages.push(request);
+   if(options.passive&&request.action==='kinoDiscoveryCommand')return {ok:true,scope:'7143359'};
    return options.imageResponder?options.imageResponder(request):{ok:false};
  }}};
+ if(options.headless)window.KinoDiscoveryHost={storage:chrome.storage,account:async()=>({status:'logged-in',id:'7143359'}),publishImage(){}};
+ if(options.passive)chrome.storage.onChanged={addListener(fn){handlers.changed=fn;}};
  const localStorage={getItem:()=> '[]'};
  class NativeImage {
   naturalWidth=0;
@@ -87,6 +90,7 @@ function setup(options={}){
  }
  const fetch=async url=>{
   fetches++;urls.push(String(url));
+  if(options.fetchGate)await options.fetchGate(url);
   if(!options.catalogData)throw Error('fetch unavailable');
   const path=String(url);
   let source='';
@@ -148,9 +152,9 @@ function setup(options={}){
   setTimeout:(fn)=>1,clearTimeout:()=>{},setInterval:fn=>timer.push(fn),
   fetch,console:{warn(){},debug(){}}
  });
- return {nodes,timer,data,sessionData,messages,urls,browserRequests,
+ return {nodes,timer,data,sessionData,messages,urls,browserRequests,host:window.KinoDiscoveryHost,handlers,
   advance(ms){now+=ms},get fetches(){return fetches},
-  settle:async()=>{for(let i=0;i<100;i++)await Promise.resolve()}};
+  settle:async()=>{for(let i=0;i<(options.headless?1800:100);i++)await Promise.resolve()}};
 }
 test('cached official catalog is ranked by rated genre without random movies',async()=>{
  const x=setup();await x.settle();
@@ -706,4 +710,46 @@ test('v1.593 cached mixed feed expands from ten to twenty without fetching the c
  assert.equal(x.nodes.discoveryCounter.textContent,'6 / 20');
  const reopened=setup({data:x.data});await reopened.settle();
  assert.deepEqual(reopened.data.kinoDiscoveryFeedV1['7143359'].items,feed.items);
+});
+
+function preparedDiscoveryFixture(){
+ const at=Date.now();
+ const catalog=Array.from({length:20},(_,i)=>({type:'film',id:String(8000+i),title:'Фильм '+i,year:2025,
+  genres:['драма'],posterUrl:'https://avatars.mds.yandex.net/get-kinopoisk-image/x/'+(8000+i)+'/orig'}));
+ return {kinoDiscoveryCatalogV1:{schema:2,savedAt:at,enrichedAt:at,personalizationSchema:2,popular:catalog,new:[]},
+  kinoDiscoveryFeedV1:{'7143359':{at,items:core.select({recommended:catalog}),catalogAt:at,personalizationSchema:2,mixSchema:4}},
+  kinoStatsRatingsV1:{'7143359':{}},kinoStatsGenresV1:{},kinoStatsWatchedV1:{'7143359':{}},kinoDiscoveryFactsV1:{}};
+}
+test('one offscreen loader preloads all twenty with current plus five prioritized after a jump',async()=>{
+ const pending=[];let block=true;
+ const x=setup({headless:true,data:preparedDiscoveryFixture(),catalogData:{},nativePoster:()=>true,
+  imageResponder:async request=>request.action==='getSearchMovieMetadata'?{ok:true,metadata:{rating:8}}:{ok:false},
+  fetchGate:()=>block?new Promise(r=>pending.push(r)):Promise.resolve()});
+ const a=x.host.handle('refresh'),b=x.host.handle('refresh');
+ assert.equal(a,b);
+ await a;await x.settle();
+ assert.equal(pending.length,4);
+ const meta=()=>x.messages.filter(m=>m.action==='getSearchMovieMetadata').map(m=>m.payload.id);
+ assert.deepEqual(meta(),['8000','8001','8002','8003']);
+ await x.host.handle('priority',{scope:'7143359',key:'film:8010'});
+ block=false;pending.splice(0).forEach(r=>r());await x.settle();
+ assert.deepEqual(meta().slice(4,10),['8010','8011','8012','8013','8014','8015']);
+ assert.equal(new Set(meta()).size,20);
+ assert.equal(meta().length,20);
+ assert.equal(Object.keys(x.sessionData.kinoDiscoveryPostersV2).length,20);
+ assert.equal(Object.keys(x.data.kinoDiscoveryFactsV1).length,20);
+ assert.equal(x.urls.filter(u=>u.includes('/lists/movies/')).length,0);
+});
+test('production view reads prepared feed without fetching or writing movie metadata',async()=>{
+ const x=setup({passive:true,data:preparedDiscoveryFixture()});await x.settle();
+ assert.equal(x.nodes.discoveryCounter.textContent,'1 / 20');
+ assert.equal(x.fetches,0);
+ assert.equal(x.messages.some(m=>m.action==='getSearchMovieMetadata'),false);
+ x.advance(6000);x.timer[0]();
+ assert.equal(x.nodes.discoveryCounter.textContent,'1 / 20');
+ x.advance(5000);x.timer[0]();
+ assert.equal(x.nodes.discoveryCounter.textContent,'2 / 20');
+ x.nodes.discoveryNext.events.click();
+ assert.equal(x.nodes.discoveryCounter.textContent,'3 / 20');
+ assert.equal(x.messages.some(m=>m.name==='priority'&&m.key==='film:8002'),true);
 });

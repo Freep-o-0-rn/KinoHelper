@@ -32,7 +32,7 @@
     if (!offscreenOpening) {
       offscreenOpening=chrome.offscreen.createDocument({
         url:'stats-offscreen.html',
-        reasons:['DOM_PARSER'],
+        reasons:['DOM_PARSER','LOCAL_STORAGE'],
         justification:'Parse Kinopoisk profile ratings safely while background import runs'
       }).catch(async error=>{
         if (!(await chrome.offscreen.hasDocument())) throw error;
