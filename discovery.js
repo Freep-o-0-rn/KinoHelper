@@ -13,7 +13,7 @@
   // A new selection revision requires candidate-genre verification before
   // the 90-minute feed is considered complete.
   const PERSONALIZATION_SCHEMA=2;
-  const FEED_MIX_SCHEMA=3;
+  const FEED_MIX_SCHEMA=4;
   const RETRY_TTL=20*60*1000,FACT_TTL=7*24*60*60*1000,INTERVAL=5000;
   const $=id=>document.getElementById(id);
   const title=$('discoveryTitle'),kind=$('discoveryKind');
@@ -337,7 +337,7 @@
       const key=core.keyOf(item);
       if(!key||!isVisible(item)||seen.has(key))return false;
       seen.add(key);return true;
-    }).slice(0,10);
+    }).slice(0,20);
   }
   // A saved selection belongs to the verified Kinopoisk profile, not to
   // whichever profile happens to log in after the popup is closed.
@@ -463,7 +463,7 @@
   function display(list,options={}){
     if(!list.length)return;
     const previous=core.keyOf(items[index]);
-    items=list.slice(0,10);
+    items=list.slice(0,20);
     const current=items.findIndex(x=>core.keyOf(x)===previous);
     index=Number.isInteger(options.index)
       ?Math.max(0,Math.min(items.length-1,options.index))
@@ -842,7 +842,7 @@
       // selection using cached candidates without a network request.
       if(saved.length!==record.items.length&&usable){
         const candidates=replacementCandidates(cached,context,saved);
-        const filled=[...saved,...candidates.slice(0,10-saved.length)];
+        const filled=[...saved,...candidates.slice(0,20-saved.length)];
         await persistFeed(filled,lastFeedAt||Date.now());
         display(filled);
       }
@@ -862,7 +862,7 @@
       return;
     }
     if(catalogFresh&&completed&&saved.length&&(!feedCompleted||!mixed)){
-      // Existing For-You-only feeds need one local reshuffle. No catalog
+      // Existing older feeds need one local rebuild for the current capacity. No catalog
       // network calls, no new 90-minute timestamp, and no lost opt-outs.
       await showFrom(cached,context,lastFeedAt||Number(cached.savedAt));
       return;

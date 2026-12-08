@@ -83,11 +83,11 @@ test('never invent unavailable rating, genres, poster or release date',()=>{
  assert.deepEqual(result.genres,[]);
  assert.equal(result.posterUrl,'');
 });
-test('carousel selection is capped at ten movies',()=>{
+test('carousel selection is capped at twenty movies',()=>{
  const list=Array.from({length:30},(_,i)=>film(i+10,['драма'],{
  releaseDate:date(-1)}));
  const r=core.select({newReleases:list,count:100});
- assert.equal(r.length,10);
+ assert.equal(r.length,20);
 });
 
 test('Russian premiere dates are parsed exactly and invalid dates are rejected',()=>{
@@ -205,57 +205,51 @@ test('popular fallback deprioritizes genres disliked across imported votes',()=>
  assert.equal(result[0].kind,'popular');
 });
 
-test('ten personalized candidates alternate with catalog popularity rather than fill all slots',()=>{
+test('twenty recommendations alternate with catalog popularity rather than fill all slots',()=>{
  const recommended=Array.from({length:20},(_,i)=>
    film(900+i,['фантастика'],{rating:8.1+(i%10)*.1}));
  const ratings={'film:77':{rating:10,genres:['фантастика']}};
  const feed=core.select({recommended,ratings});
- assert.equal(feed.length,10);
- assert.deepEqual(feed.map(m=>m.kind),[
-  'for-you','popular','for-you','popular','for-you','popular',
-  'for-you','popular','for-you','popular'
- ]);
- assert.equal(new Set(feed.map(m=>m.id)).size,10);
+ assert.equal(feed.length,20);
+ assert.deepEqual(feed.map(m=>m.kind),Array.from({length:20},(_,i)=>i%2?'popular':'for-you'));
+ assert.equal(new Set(feed.map(m=>m.id)).size,20);
  assert.equal(feed[0].id,'900');
  assert.equal(feed[1].id,'901','popular lane uses next available source-ranked entry');
 });
 test('popular slot can be a genre match because it was selected from the real popular list',()=>{
- const recommended=Array.from({length:12},(_,i)=>film(1000+i,['детектив']));
+ const recommended=Array.from({length:22},(_,i)=>film(1000+i,['детектив']));
  const rated={'film:600':{rating:10,genres:['детектив']}};
  const feed=core.select({recommended,ratings:rated});
- assert.equal(feed.length,10);
+ assert.equal(feed.length,20);
  assert.equal(feed[0].kind,'for-you');
  assert.equal(feed[1].kind,'popular');
  assert.equal(feed[1].genres.includes('детектив'),true);
 });
 test('verified premiere remains New while other slots alternate For You and Popular',()=>{
- const popular=Array.from({length:12},(_,i)=>film(1100+i,['драма']));
+ const popular=Array.from({length:22},(_,i)=>film(1100+i,['драма']));
  const news=[film(1299,['драма'],{releaseDate:date(-1)})];
  const result=core.select({recommended:popular,newReleases:news,
    ratings:{'film:999':{rating:10,genres:['драма']}}});
- assert.equal(result.length,10);
- assert.deepEqual(result.slice(0,9).map(x=>x.kind),[
-  'for-you','popular','for-you','popular','for-you','popular',
-  'for-you','popular','for-you'
- ]);
- assert.equal(result[9].kind,'new');
- assert.equal(result[9].id,'1299');
+ assert.equal(result.length,20);
+ assert.deepEqual(result.slice(0,19).map(x=>x.kind),Array.from({length:19},(_,i)=>i%2?'popular':'for-you'));
+ assert.equal(result[19].kind,'new');
+ assert.equal(result[19].id,'1299');
 });
 test('no personal genre evidence means Popular, not manufactured For You labels',()=>{
- const feed=core.select({recommended:Array.from({length:12},(_,i)=>
+ const feed=core.select({recommended:Array.from({length:22},(_,i)=>
    film(1400+i,['драма'])),ratings:{'film:77':{rating:9}}});
- assert.equal(feed.length,10);
+ assert.equal(feed.length,20);
  assert.equal(feed.every(x=>x.kind==='popular'),true);
 });
 test('alternating lanes preserve filtering of seen, rated and hidden titles',()=>{
- const feed=core.select({recommended:Array.from({length:16},(_,i)=>
+ const feed=core.select({recommended:Array.from({length:26},(_,i)=>
    film(1500+i,['фантастика'])),
    ratings:{'film:77':{rating:10,genres:['фантастика']},'film:1500':{rating:6}},
    history:[{url:'https://www.kinopoisk.ru/film/1501/'}],
    hidden:{'film:1502':true}});
- assert.equal(feed.length,10);
+ assert.equal(feed.length,20);
  assert.equal(feed.some(x=>['1500','1501','1502'].includes(x.id)),false);
- assert.equal(new Set(feed.map(x=>x.id)).size,10);
+ assert.equal(new Set(feed.map(x=>x.id)).size,20);
  assert.equal(feed[0].kind,'for-you');
  assert.equal(feed[1].kind,'popular');
 });

@@ -469,8 +469,8 @@ test('catalog and selected feed refresh after 90 minutes, not after 89',async()=
  const third=setup({data:recent});await third.settle();
  assert.equal(third.fetches,0);
 });
-test('eye-off appends replacement as slide ten, keeps visible sequence and persists hide',async()=>{
- const catalog=Array.from({length:14},(_,i)=>({
+test('eye-off appends replacement as slide twenty, keeps visible sequence and persists hide',async()=>{
+ const catalog=Array.from({length:24},(_,i)=>({
   type:'film',id:String(1001+i),title:'Вариант '+i,year:2025,
   genres:['драма'],rating:7.8
  }));
@@ -480,15 +480,15 @@ test('eye-off appends replacement as slide ten, keeps visible sequence and persi
  kinoStatsWatchedV1:{'7143359':{}}};
  const first=setup({data});await first.settle();
  const before=first.data.kinoDiscoveryFeedV1['7143359'];
- assert.equal(before.items.length,10);
+ assert.equal(before.items.length,20);
  const oldIds=before.items.map(x=>x.id);
  first.nodes.discoveryHide.events.click();await first.settle();
  const after=first.data.kinoDiscoveryFeedV1['7143359'];
- assert.equal(after.items.length,10);
+ assert.equal(after.items.length,20);
  assert.equal(after.items.some(x=>x.id===oldIds[0]),false);
  assert.equal(after.items[0].id,oldIds[1]);
- assert.deepEqual(after.items.slice(0,9).map(x=>x.id),oldIds.slice(1));
- assert.equal(after.items[9].id,'1011');
+ assert.deepEqual(after.items.slice(0,19).map(x=>x.id),oldIds.slice(1));
+ assert.equal(after.items[19].id,'1021');
  assert.equal(first.nodes.discoveryTitle.textContent,'Вариант 1');
  assert.equal(after.at,before.at);
  assert.equal(first.data.kinoDiscoveryHiddenV1['7143359']['film:'+oldIds[0]],true);
@@ -496,7 +496,7 @@ test('eye-off appends replacement as slide ten, keeps visible sequence and persi
  assert.equal(reopened.urls.filter(u=>u.includes('/lists/movies/')).length,0);
  assert.deepEqual(reopened.data.kinoDiscoveryFeedV1['7143359'].items.map(x=>x.id),
   after.items.map(x=>x.id));
- assert.equal(reopened.nodes.discoveryCounter.textContent,'1 / 10');
+ assert.equal(reopened.nodes.discoveryCounter.textContent,'1 / 20');
 });
 test('hide does not affect personal ratings, watched progress or other account',async()=>{
  const first=setup();await first.settle();
@@ -517,17 +517,17 @@ test('an open side panel refreshes due catalog at 90-minute boundary',async()=>{
  assert.equal(first.urls.filter(u=>u.includes('/lists/movies/')).length,4);
 });
 test('hidden titles are removed from new selections across subsequent cycles',()=>{
- const catalog=Array.from({length:12},(_,i)=>({
+ const catalog=Array.from({length:22},(_,i)=>({
   type:'film',id:String(3000+i),title:'Фильм '+i,year:2025,genres:['драма']
  }));
  const feed=core.select({recommended:catalog,
   hidden:{'film:3000':true,'film:3003':true}});
  assert.equal(feed.some(x=>x.id==='3000'||x.id==='3003'),false);
- assert.equal(feed.length,10);
+ assert.equal(feed.length,20);
 });
 
 test('hiding a middle slide preserves later slide order and appends replacement',async()=>{
- const catalog=Array.from({length:13},(_,i)=>({
+ const catalog=Array.from({length:23},(_,i)=>({
   type:'film',id:String(4100+i),title:'Фильм '+i,
   year:2025,genres:['драма'],rating:7
  }));
@@ -541,15 +541,15 @@ test('hiding a middle slide preserves later slide order and appends replacement'
  const before=h.data.kinoDiscoveryFeedV1['7143359'].items.map(x=>x.id);
  h.nodes.discoveryHide.events.click();await h.settle();
  const after=h.data.kinoDiscoveryFeedV1['7143359'].items.map(x=>x.id);
- assert.equal(after.length,10);
- assert.deepEqual(after.slice(0,9),before.filter((_,i)=>i!==2));
- assert.equal(after[9],'4110');
- assert.equal(h.nodes.discoveryCounter.textContent,'3 / 10');
+ assert.equal(after.length,20);
+ assert.deepEqual(after.slice(0,19),before.filter((_,i)=>i!==2));
+ assert.equal(after[19],'4120');
+ assert.equal(h.nodes.discoveryCounter.textContent,'3 / 20');
  assert.equal(h.nodes.discoveryTitle.textContent,'Фильм 3');
 });
 
 test('hiding last slide wraps to the first existing slide, never to unready new last',async()=>{
- const catalog=Array.from({length:12},(_,i)=>({
+ const catalog=Array.from({length:22},(_,i)=>({
   type:'film',id:String(5200+i),title:'Фильм '+i,
   year:2025,genres:['комедия'],rating:7
  }));
@@ -558,14 +558,14 @@ test('hiding last slide wraps to the first existing slide, never to unready new 
   kinoStatsRatingsV1:{'7143359':{}},kinoStatsWatchedV1:{'7143359':{}},
   kinoStatsGenresV1:{}};
  const h=setup({data});await h.settle();
- for(let i=0;i<9;i++)h.nodes.discoveryNext.events.click();
- assert.equal(h.nodes.discoveryCounter.textContent,'10 / 10');
+ for(let i=0;i<19;i++)h.nodes.discoveryNext.events.click();
+ assert.equal(h.nodes.discoveryCounter.textContent,'20 / 20');
  h.nodes.discoveryHide.events.click();await h.settle();
  const after=h.data.kinoDiscoveryFeedV1['7143359'].items;
- assert.equal(after.length,10);
+ assert.equal(after.length,20);
  assert.equal(after[0].id,'5200');
- assert.equal(after[9].id,'5210');
- assert.equal(h.nodes.discoveryCounter.textContent,'1 / 10');
+ assert.equal(after[19].id,'5220');
+ assert.equal(h.nodes.discoveryCounter.textContent,'1 / 20');
  assert.equal(h.nodes.discoveryTitle.textContent,'Фильм 0');
 });
 
@@ -627,7 +627,7 @@ test('missing reliable personal genres never fabricate a For You badge',async()=
 
 test('previously cached ten For You slides migrate once into alternating labels',async()=>{
  const at=Date.now()-30*60*1000;
- const catalog=Array.from({length:17},(_,i)=>({
+ const catalog=Array.from({length:27},(_,i)=>({
   type:'film',id:String(1700+i),title:'Рекомендация '+i,
   year:2025,genres:['драма'],rating:7.8
  }));
@@ -645,11 +645,9 @@ test('previously cached ten For You slides migrate once into alternating labels'
  const x=setup({data});await x.settle();
  const migrated=x.data.kinoDiscoveryFeedV1['7143359'];
  assert.equal(migrated.at,at);
- assert.equal(migrated.mixSchema,3);
- assert.deepEqual(migrated.items.map(m=>m.kind),[
-  'for-you','popular','for-you','popular','for-you',
-  'popular','for-you','popular','for-you','popular'
- ]);
+ assert.equal(migrated.mixSchema,4);
+ assert.equal(migrated.items.length,20);
+ assert.deepEqual(migrated.items.map(m=>m.kind),Array.from({length:20},(_,i)=>i%2?'popular':'for-you'));
  assert.equal(x.urls.filter(u=>u.includes('/lists/movies/')).length,0);
  const reopened=setup({data:x.data});await reopened.settle();
  assert.equal(reopened.urls.filter(u=>u.includes('/lists/movies/')).length,0);
@@ -657,8 +655,8 @@ test('previously cached ten For You slides migrate once into alternating labels'
   migrated.items);
  assert.equal(reopened.data.kinoDiscoveryFeedV1['7143359'].at,at);
 });
-test('hiding one personalized title keeps ten slides and appends a catalog-based replacement',async()=>{
- const catalog=Array.from({length:16},(_,i)=>({
+test('hiding one personalized title keeps twenty slides and appends a catalog-based replacement',async()=>{
+ const catalog=Array.from({length:26},(_,i)=>({
   type:'film',id:String(1800+i),title:'Фильм '+i,
   year:2025,genres:['фантастика']
  }));
@@ -674,9 +672,9 @@ test('hiding one personalized title keeps ten slides and appends a catalog-based
   ['for-you','popular','for-you','popular']);
  h.nodes.discoveryHide.events.click();await h.settle();
  const next=h.data.kinoDiscoveryFeedV1['7143359'];
- assert.equal(next.items.length,10);
+ assert.equal(next.items.length,20);
  assert.equal(next.at,oldFeed.at);
- assert.deepEqual(next.items.slice(0,9).map(x=>x.id),
+ assert.deepEqual(next.items.slice(0,19).map(x=>x.id),
   oldFeed.items.slice(1).map(x=>x.id));
  assert.equal(next.items.some(x=>x.id===oldFeed.items[0].id),false);
  assert.equal(h.nodes.discoveryTitle.textContent,oldFeed.items[1].title);
@@ -687,4 +685,25 @@ test('media type is placed between the title and genres in both interfaces',()=>
   const html=fs.readFileSync(path.join(__dirname,'..',file),'utf8');
   assert.match(html,/id="discoveryTitle"[^>]*>[^<]*<\/strong>\s*<div class="discovery-meta">\s*<span class="discovery-media-type" id="discoveryMediaType" hidden><\/span>\s*<span id="discoveryYear" hidden><\/span>\s*<span id="discoveryGenres"/);
  }
+});
+
+test('v1.593 cached mixed feed expands from ten to twenty without fetching the catalog',async()=>{
+ const at=Date.now()-30*60*1000;
+ const catalog=Array.from({length:24},(_,i)=>({type:'film',id:String(6000+i),title:'Фильм '+i,year:2025,genres:['драма']}));
+ const ratings={'film:99':{rating:10,genres:['драма']}};
+ const old=core.select({recommended:catalog,ratings,count:10});
+ const data={kinoDiscoveryCatalogV1:{schema:2,savedAt:at,enrichedAt:at,personalizationSchema:2,popular:catalog,new:[]},
+  kinoDiscoveryFeedV1:{'7143359':{at,items:old,catalogAt:at,personalizationSchema:2,mixSchema:3}},
+  kinoStatsRatingsV1:{'7143359':ratings},kinoStatsGenresV1:{},kinoStatsWatchedV1:{'7143359':{}}};
+ const x=setup({data});await x.settle();
+ const feed=x.data.kinoDiscoveryFeedV1['7143359'];
+ assert.equal(feed.items.length,20);
+ assert.equal(feed.at,at);
+ assert.equal(feed.mixSchema,4);
+ assert.equal(x.urls.filter(u=>u.includes('/lists/movies/')).length,0);
+ assert.equal(x.nodes.discoveryDots.children.length,20);
+ for(let i=0;i<5;i++)x.nodes.discoveryNext.events.click();
+ assert.equal(x.nodes.discoveryCounter.textContent,'6 / 20');
+ const reopened=setup({data:x.data});await reopened.settle();
+ assert.deepEqual(reopened.data.kinoDiscoveryFeedV1['7143359'].items,feed.items);
 });

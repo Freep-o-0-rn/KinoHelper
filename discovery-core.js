@@ -136,7 +136,7 @@
   // reserved for matches with local genre evidence; the fallback is explicitly
   // labeled "Popular" rather than pretending to be personalized.
   function select({recommended=[],newReleases=[],history=[],watched={},
-    ratings={},genreRecords={},hidden={},count=10,year=new Date().getFullYear()}={}){
+    ratings={},genreRecords={},hidden={},count=20,year=new Date().getFullYear()}={}){
     const seen=viewed(history,watched);
     // Opt-out is per profile, never converts into a negative rating or view.
     for(const key of Object.keys(safe(hidden))){
@@ -161,7 +161,7 @@
     const now=new Date(),today=now.toISOString().slice(0,10);
     const minDate=new Date(Date.UTC(now.getUTCFullYear(),
       now.getUTCMonth()-5,now.getUTCDate())).toISOString().slice(0,10);
-    const max=Math.min(10,Math.max(1,Number(count)||10));
+    const max=Math.min(20,Math.max(1,Number(count)||20));
     const dedupeById=list=>{
       const ids=new Set();
       return list.filter(m=>{
